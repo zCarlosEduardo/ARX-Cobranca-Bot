@@ -1,0 +1,792 @@
+{
+  "name": "07 - Manutencao",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "bed32c9c-9f43-414d-83b2-984fe52d2556",
+      "name": "A cada minuto",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        160,
+        -272
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT * FROM recover_stuck($1::int, $2::int);",
+        "options": {
+          "queryReplacement": "={{ [10, 5] }}"
+        }
+      },
+      "id": "109c518f-4e24-4746-b784-5817c5f1caf0",
+      "name": "Recuperar lotes e saídas travados",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        -272
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "129c42b8-6406-4bbb-a415-7cab63180455",
+      "name": "A cada 10 minutos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        160,
+        144
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH f AS (\n  UPDATE tickets t SET state = 'expired', result = 'no_reply_timeout'\n  WHERE t.state = 'awaiting_data'\n    AND t.updated_at < now() - make_interval(mins => COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'awaiting_data_expire_min'), $1::int))\n  RETURNING t.id)\nSELECT count(*)::int AS expired FROM f;",
+        "options": {
+          "queryReplacement": "={{ [Number($env.TICKET_EXPIRE_MIN || 45)] }}"
+        }
+      },
+      "id": "54fe4bc1-c5ba-49c7-9b28-f03ebf541cb2",
+      "name": "Expirar tickets sem resposta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        -48
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH f AS (\n  SELECT o.id, o.company_id, o.ticket_id, o.type FROM outbox o\n  WHERE o.state = 'failed' AND o.type <> 'alert' AND o.updated_at > now() - interval '1 day'\n    AND NOT EXISTS (SELECT 1 FROM outbox a WHERE a.company_id = o.company_id AND a.key = 'alert:outbox:' || o.id)\n  ORDER BY o.id LIMIT 50),\nt AS (\n  UPDATE tickets t SET state = 'awaiting_human', human_reason = 'send_failed'\n  FROM f WHERE f.type IN ('reply', 'registration_consultant_notice', 'outsourced_notice', 'registration_group_notice')\n    AND t.company_id = f.company_id AND t.id = f.ticket_id AND t.state NOT IN ('awaiting_human', 'finished', 'expired', 'cancelled')\n  RETURNING t.id),\nal AS (\n  SELECT enqueue_outbox(f.company_id, g.group_jid, 'alert',\n         'Alerta técnico: a mensagem ' || f.id || ' (tipo ' || f.type || ', ticket ' || COALESCE(f.ticket_id::text, '-') ||\n         ') falhou em todas as tentativas. Verifique a Evolution e o destino.',\n         'alert:outbox:' || f.id, 'active', g.id) AS oid\n  FROM f JOIN wa_groups g ON g.company_id = f.company_id AND 'alert' = ANY(g.roles) AND g.active)\nSELECT (SELECT count(*) FROM f)::int AS failed, (SELECT count(*) FROM t)::int AS tickets_to_human, (SELECT count(*) FROM al)::int AS alerts;",
+        "options": {}
+      },
+      "id": "256daea0-4389-492f-905a-77dc74a585af",
+      "name": "Escalar falhas de envio",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        608,
+        -48
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH eb AS (\n  SELECT b.* FROM batches b WHERE b.state = 'error' ORDER BY b.id LIMIT 20 FOR UPDATE SKIP LOCKED),\nt AS (\n  INSERT INTO tickets (company_id, group_id, batch_id, participant_id, position, intent, state, human_reason, destination)\n  SELECT eb.company_id, eb.group_id, eb.id, eb.participant_id, 99, 'other', 'awaiting_human', 'batch_error', 'collections'\n  FROM eb WHERE eb.mode = 'active'\n  ON CONFLICT (company_id, batch_id, position) DO NOTHING\n  RETURNING id, company_id, batch_id),\nl AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT t.company_id, t.id, m.id, 'rule' FROM t JOIN messages m ON m.company_id = t.company_id AND m.batch_id = t.batch_id\n  ON CONFLICT DO NOTHING RETURNING 1),\nu AS (\n  UPDATE batches b SET state = 'done', completed_at = now(),\n         decision = COALESCE(b.decision, '{}'::jsonb) || jsonb_build_object('fallback', 'human_ticket', 'error', b.error)\n  FROM eb WHERE b.id = eb.id RETURNING b.id),\nal AS (\n  SELECT enqueue_outbox(eb.company_id, g.group_jid, 'alert',\n         'Alerta técnico: o lote ' || eb.id || ' falhou ' || eb.attempts || ' vezes na IA e virou ticket para atendimento humano.',\n         'alert:batch:' || eb.id, 'active', g.id) AS oid\n  FROM eb JOIN wa_groups g ON g.company_id = eb.company_id AND 'alert' = ANY(g.roles) AND g.active)\nSELECT (SELECT count(*) FROM eb)::int AS batches, (SELECT count(*) FROM t)::int AS human_tickets, (SELECT count(*) FROM al)::int AS alerts;",
+        "options": {}
+      },
+      "id": "13fdebfe-fc44-4ea7-a196-44e2d9430750",
+      "name": "Salvar lotes em erro (ticket humano)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        832,
+        -48
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 3 * * *"
+            }
+          ]
+        }
+      },
+      "id": "4a161821-539b-401d-9ff0-ccabfcb9c0c8",
+      "name": "Todo dia 03:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        160,
+        560
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT purge_old_data($1::int, $2::int, $3::int) AS result;",
+        "options": {
+          "queryReplacement": "={{ [Number($env.RETENTION_PAYLOAD_DAYS || 30), Number($env.RETENTION_LOOKUP_DAYS || 90), 10000] }}"
+        }
+      },
+      "id": "98240ad0-97ee-44ad-83ee-094b08615d6b",
+      "name": "Limpar dados antigos (retenção)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        560
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes"
+            }
+          ]
+        }
+      },
+      "id": "0492726d-7b4b-4854-bfa7-05e09619d131",
+      "name": "A cada 5 minutos (revistoria)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        160,
+        784
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT i.ticket_id, i.company_id, i.message_id\nFROM inspections i\nWHERE i.purged_at IS NULL AND NOT i.failure_permanent AND i.attempts < 5\n  AND ((i.status = 'upload_failed' AND i.updated_at < now() - make_interval(mins => $1::int))\n    OR (i.status = 'uploading'     AND i.updated_at < now() - interval '10 minutes'))\nORDER BY i.created_at LIMIT 20;",
+        "options": {
+          "queryReplacement": "={{ [Number($env.INSPECTION_RETRY_MINUTES || 5)] }}"
+        }
+      },
+      "id": "fe3973d6-a380-404a-933b-5b2811e3872c",
+      "name": "Listar uploads para tentar de novo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        784
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "xu7gVHDyLco4LPPB",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/xu7gVHDyLco4LPPB",
+          "cachedResultName": "13 - Revistoria (upload)"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_id": "={{ $json.ticket_id }}",
+            "company_id": "={{ $json.company_id }}",
+            "message_id": "={{ $json.message_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "57da05fd-d772-4d97-8c24-44ed95dbf594",
+      "name": "Revistoria: tentar upload de novo (fluxo 13)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        608,
+        784
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 10
+            }
+          ]
+        }
+      },
+      "id": "c995c1a1-fdb2-4c3f-bbdf-7679f32f6366",
+      "name": "A cada 10 minutos (alerta revistoria)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        160,
+        1008
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH x AS (\n  SELECT i.id, i.company_id, i.ticket_id, i.last_error, i.failure_permanent, i.attempts, t.short_code\n  FROM inspections i JOIN tickets t ON t.company_id = i.company_id AND t.id = i.ticket_id\n  WHERE i.status = 'upload_failed' AND (i.failure_permanent OR i.attempts >= 5) AND i.alerted_at IS NULL\n  ORDER BY i.id LIMIT 20 FOR UPDATE OF i SKIP LOCKED),\nal AS (\n  SELECT x.id, enqueue_outbox(x.company_id, g.group_jid, 'alert',\n    'Alerta técnico: a mídia da revistoria do pedido ' || COALESCE(x.short_code::text, x.ticket_id::text) ||\n    CASE WHEN x.failure_permanent THEN ' não pôde ser armazenada (' || COALESCE(x.last_error, 'falha definitiva') || ').'\n         ELSE ' falhou em ' || x.attempts || ' tentativas (' || COALESCE(x.last_error, 'erro') || ').' END ||\n    ' O pedido está no painel para atendimento humano.',\n    'alert:inspection:' || x.id, 'active', g.id) AS oid\n  FROM x JOIN wa_groups g ON g.company_id = x.company_id AND 'alert' = ANY(g.roles) AND g.active),\nu AS (UPDATE inspections i SET alerted_at = now() FROM al WHERE i.id = al.id RETURNING i.id)\nSELECT (SELECT count(*) FROM x)::int AS candidates, (SELECT count(*) FROM u)::int AS alerted;",
+        "options": {}
+      },
+      "id": "dea10f6f-5a4e-4c15-8169-bacfb0f549af",
+      "name": "Alertar revistorias com falha esgotada",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        1008
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "45 3 * * *"
+            }
+          ]
+        }
+      },
+      "id": "504e9b35-84e0-4bc9-891f-8ebf8e991eee",
+      "name": "Todo dia 03:45 (purga revistoria)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        160,
+        1424
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id, storage_provider, storage_bucket, storage_key FROM inspections_due_for_purge($1::int, $2::int);",
+        "options": {
+          "queryReplacement": "={{ [Number($env.RETENTION_INSPECTION_DAYS || 180), Number($env.PURGE_BATCH || 200)] }}"
+        }
+      },
+      "id": "27f323bb-ae45-413c-852e-71d5a6b698e2",
+      "name": "Listar mídias vencidas (180 dias)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        1424
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "7f4be14c-a40f-5293-ba04-22c83e87fe1f",
+              "leftValue": "={{ $json.storage_provider }}",
+              "rightValue": "={{ $env.STORAGE_PROVIDER || 'rustfs' }}",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c771f1fc-1385-481b-a4a3-e95943113939",
+      "name": "Provedor atual?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        608,
+        1424
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "62812aa8-04df-4afd-aea2-0bdeaea0b952",
+      "name": "Outro provedor (ignorar por ora)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        832,
+        1520
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "delete",
+        "bucketName": "={{ $json.storage_bucket }}",
+        "fileKey": "={{ $json.storage_key }}",
+        "options": {}
+      },
+      "id": "222d4894-11c1-4b50-88d3-d7d3a107c17f",
+      "name": "Apagar objeto no storage",
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        832,
+        1328
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "s3": {
+          "id": "JR44jREbsF2zHMCl",
+          "name": "S3 account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {},
+      "id": "5655b53c-41fd-4859-b865-977779506cf8",
+      "name": "Objeto não apagado (conta na purga incompleta)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1056,
+        1424
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Só chegam aqui os objetos que o storage confirmou como apagados.\nconst esperado = $('Provedor atual?').all().length;\nconst apagados = [];\n$input.all().forEach((it, i) => { if (it.json?.success) { const id = $('Provedor atual?').itemMatching(i)?.json?.id; if (id) apagados.push(id); } });\nreturn [{ json: { ids: apagados, esperado, apagados: apagados.length } }];"
+      },
+      "id": "78a16c55-0057-48e6-9200-5215c178a051",
+      "name": "Juntar ids apagados",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1056,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT inspections_mark_purged($1::bigint[]) AS purged, $2::int AS esperado;",
+        "options": {
+          "queryReplacement": "={{ ['{' + $json.ids.join(',') + '}', $json.esperado] }}"
+        }
+      },
+      "id": "23878636-43a2-4641-a9d6-8161ca4e0f1a",
+      "name": "Confirmar purga no banco",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1280,
+        1232
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "3b7561eb-0bdd-5051-88ac-7c6b5317a99e",
+              "leftValue": "={{ $json.purged }}",
+              "rightValue": "={{ $json.esperado }}",
+              "operator": {
+                "type": "number",
+                "operation": "lt"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "62aadaa8-8587-415e-a654-e4d4f85e9a94",
+      "name": "Purga incompleta?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1504,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ \"Fluxo 07: a purga de revistorias apagou \" + $json.purged + \" de \" + $json.esperado + \" objetos. Confira o storage.\" }}"
+      },
+      "id": "a9833740-4702-4efc-ba4a-b3507b688cb9",
+      "name": "Alertar: purga incompleta",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1728,
+        1232
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT purge_lookup_values() AS purged;",
+        "options": {}
+      },
+      "id": "5c0b5d06-8b9c-46be-8cee-27db39cf5aeb",
+      "name": "Purgar CPF/placa da memória de consulta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        144
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT purge_message_text(10000) AS purged;",
+        "options": {}
+      },
+      "id": "aa5d32bc-9f62-4acf-93f1-c538177d3a5e",
+      "name": "Purgar texto de mensagens (90 dias)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        336
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH r AS (\n  UPDATE tickets t SET state = 'finished', closed_at = COALESCE(t.closed_at, now())\n  WHERE t.state = 'replied'\n    AND t.updated_at < now() - make_interval(mins => COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'ticket_close_min'), 30))\n  RETURNING t.id),\ni AS (\n  UPDATE tickets t SET state = 'expired', result = 'inspection_timeout', closed_at = COALESCE(t.closed_at, now())\n  WHERE t.state = 'awaiting_inspection'\n    AND t.updated_at < now() - make_interval(hours => COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'inspection_expire_hours'), 24))\n  RETURNING t.id)\nSELECT (SELECT count(*) FROM r)::int AS finished, (SELECT count(*) FROM i)::int AS inspection_expired;",
+        "options": {}
+      },
+      "id": "5c1ce1a0-0000-4000-8000-0000000c1052",
+      "name": "Encerrar tickets respondidos e revistorias paradas",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        644,
+        112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "A cada minuto": {
+      "main": [
+        [
+          {
+            "node": "Recuperar lotes e saídas travados",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A cada 10 minutos": {
+      "main": [
+        [
+          {
+            "node": "Expirar tickets sem resposta",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Purgar CPF/placa da memória de consulta",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Purgar texto de mensagens (90 dias)",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Encerrar tickets respondidos e revistorias paradas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Expirar tickets sem resposta": {
+      "main": [
+        [
+          {
+            "node": "Escalar falhas de envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escalar falhas de envio": {
+      "main": [
+        [
+          {
+            "node": "Salvar lotes em erro (ticket humano)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Todo dia 03:30": {
+      "main": [
+        [
+          {
+            "node": "Limpar dados antigos (retenção)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A cada 5 minutos (revistoria)": {
+      "main": [
+        [
+          {
+            "node": "Listar uploads para tentar de novo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar uploads para tentar de novo": {
+      "main": [
+        [
+          {
+            "node": "Revistoria: tentar upload de novo (fluxo 13)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A cada 10 minutos (alerta revistoria)": {
+      "main": [
+        [
+          {
+            "node": "Alertar revistorias com falha esgotada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Todo dia 03:45 (purga revistoria)": {
+      "main": [
+        [
+          {
+            "node": "Listar mídias vencidas (180 dias)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar mídias vencidas (180 dias)": {
+      "main": [
+        [
+          {
+            "node": "Provedor atual?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Provedor atual?": {
+      "main": [
+        [
+          {
+            "node": "Apagar objeto no storage",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Outro provedor (ignorar por ora)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Apagar objeto no storage": {
+      "main": [
+        [
+          {
+            "node": "Juntar ids apagados",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Objeto não apagado (conta na purga incompleta)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Juntar ids apagados": {
+      "main": [
+        [
+          {
+            "node": "Confirmar purga no banco",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Confirmar purga no banco": {
+      "main": [
+        [
+          {
+            "node": "Purga incompleta?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Purga incompleta?": {
+      "main": [
+        [
+          {
+            "node": "Alertar: purga incompleta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "versionId": "8f1ec880-65b8-4f2f-b30c-37a9c7fd23c5",
+  "meta": {
+    "instanceId": "77cbf4618c089ebf3ba88ebae21c99afafbe4686d33297485ff575c4769fd3eb"
+  },
+  "nodeGroups": [],
+  "id": "pg5gdP9u9qm6b2lZ",
+  "tags": []
+}

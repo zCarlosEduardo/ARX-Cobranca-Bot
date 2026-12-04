@@ -1,0 +1,351 @@
+{
+  "id": "3ZVOJZc5HXNGwWAJ",
+  "name": "05 - Enviar saidas",
+  "description": null,
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "615a3683-fb3b-4302-b955-6583de578c0d",
+      "name": "A cada 5 segundos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        0,
+        96
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH r AS (SELECT * FROM reserve_outbox($1::int))\nSELECT r.id AS outbox_id, r.company_id, r.type, r.destination_jid, r.text, r.quote_wa_id, r.ticket_id, r.attempts, r.media,\n       c.instance AS instancia,\n       COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = r.company_id AND cc.key = 'evolution_url'),\n                'http://evolution:8080') AS evo_url,\n       qm.remote_jid AS q_remote_jid, qm.from_me AS q_from_me, qm.participant AS q_participant, qm.qtext AS q_text\nFROM r JOIN companies c ON c.id = r.company_id\nLEFT JOIN LATERAL (\n  SELECT COALESCE(g.group_jid, r.destination_jid) AS remote_jid, m.from_me, COALESCE(pa.lid, pa.jid) AS participant,\n         COALESCE(m.text, m.caption, '') AS qtext\n  FROM messages m\n  LEFT JOIN wa_groups g ON g.company_id = m.company_id AND g.id = m.group_id\n  LEFT JOIN participants pa ON pa.company_id = m.company_id AND pa.id = m.participant_id\n  WHERE r.quote_wa_id IS NOT NULL AND m.company_id = r.company_id AND m.wa_message_id = r.quote_wa_id\n  UNION ALL\n  SELECT q.destination_jid, true, NULL, q.text\n  FROM outbox q\n  WHERE r.quote_wa_id IS NOT NULL AND q.company_id = r.company_id AND q.wa_message_id = r.quote_wa_id\n  LIMIT 1) qm ON true;",
+        "options": {
+          "queryReplacement": "={{ [Number($env.OUTBOX_RESERVE_QTY || 10)] }}"
+        }
+      },
+      "id": "a68df772-b5f1-402e-aafd-db74db2a02f2",
+      "name": "Reservar saídas pendentes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        224,
+        96
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const o = $json;\nconst media = o.media && typeof o.media === 'object' ? o.media : null;\nconst quoted = (o.quote_wa_id && o.q_remote_jid) ? {\n  key: { id: o.quote_wa_id, remoteJid: o.q_remote_jid, fromMe: !!o.q_from_me,\n         ...((o.q_participant && !o.q_from_me) ? { participant: o.q_participant } : {}) },\n  message: { conversation: o.q_text || '' } } : null;\nlet endpoint, body;\nif (media && media.url) {\n  endpoint = 'sendMedia';\n  body = { number: o.destination_jid, mediatype: 'document', mimetype: media.mimetype || 'application/pdf',\n           caption: o.text || '', media: media.url, fileName: media.filename || 'documento.pdf' };\n} else {\n  endpoint = 'sendText';\n  body = { number: o.destination_jid, text: o.text };\n}\nif (quoted) body.quoted = quoted;\nreturn { json: { outbox_id: o.outbox_id, company_id: o.company_id, type: o.type, ticket_id: o.ticket_id, attempts: o.attempts,\n                 evo_url: o.evo_url, instancia: o.instancia, endpoint, body } };"
+      },
+      "id": "705a009a-659d-4b90-9971-c7adc7b30e91",
+      "name": "Montar requisição Evolution",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        512,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.evo_url }}/message/{{ $json.endpoint }}/{{ $json.instancia }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.body) }}",
+        "options": {
+          "batching": {
+            "batch": {
+              "batchSize": 1,
+              "batchInterval": 1200
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 30000
+        }
+      },
+      "id": "41fa3337-3d22-4af4-8dbd-0c4365bfe96f",
+      "name": "Enviar pela Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        736,
+        240
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mrUahWM22GqqzF3F",
+          "name": "Evolution apikey"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $json;\nconst ctx = $('Montar requisição Evolution').item.json;\nconst code = r.statusCode;\nconst waId = r.body?.key?.id ?? null;\nconst ok = typeof code === 'number' && code >= 200 && code < 300 && !!waId;\nconst error = ok ? null : ('http ' + (code ?? 'sem resposta') + ': ' + JSON.stringify(r.body ?? r.error ?? r.message ?? '').slice(0, 300));\nreturn { json: { outbox_id: ctx.outbox_id, ok, wa_message_id: waId, error, attempts: ctx.attempts } };"
+      },
+      "id": "9e8aa2d1-61ee-451d-abc7-a4863fc3c6c1",
+      "name": "Resultado do envio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        960,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "2f99363d-0f98-55c5-a36b-e8b1ecdb9277",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "0e5ba544-8c11-476e-ac27-da5f985797a8",
+      "name": "Enviou?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1184,
+        240
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH o AS (SELECT id, company_id, type, ticket_id FROM outbox WHERE id = $1::bigint),\nt AS (\n  UPDATE tickets t SET state = 'finished', result = 'forwarded_registration'\n  FROM o WHERE o.type = 'registration_group_notice' AND t.company_id = o.company_id AND t.id = o.ticket_id AND t.state = 'new'\n  RETURNING t.id),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, detail)\n  SELECT o.company_id, o.ticket_id,\n         CASE WHEN o.type IN ('registration_group_notice', 'outsourced_notice') THEN 'forwarded' ELSE 'bot_reply' END,\n         'bot', jsonb_build_object('outbox_id', o.id, 'outbox_type', o.type, 'wa_message_id', $2::text)\n  FROM o WHERE o.ticket_id IS NOT NULL\n    AND o.type IN ('reply', 'registration_group_notice', 'registration_consultant_notice', 'outsourced_notice')\n  RETURNING 1)\nSELECT $1::bigint AS outbox_id, mark_outbox_sent($1::bigint, $2::text)::text AS result;",
+        "options": {
+          "queryReplacement": "={{ [$json.outbox_id, $json.wa_message_id] }}"
+        }
+      },
+      "id": "ed108545-691b-4c9e-84ca-a55350174d46",
+      "name": "Marcar enviada (e fechar o ticket de cadastro)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        976,
+        0
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT $1::bigint AS outbox_id, fail_outbox($1::bigint, $2::text, $3::int)::text AS result;",
+        "options": {
+          "queryReplacement": "={{ [$json.outbox_id, $json.error, 5] }}"
+        }
+      },
+      "id": "59d0f55f-b90b-43a2-82ae-fa10b28978ee",
+      "name": "Registrar falha (volta para a fila com espera)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        976,
+        192
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "batch_id",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "b6f415ec-ed4d-4cb4-8083-3c8e9291b59b",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        256
+      ]
+    }
+  ],
+  "connections": {
+    "A cada 5 segundos": {
+      "main": [
+        [
+          {
+            "node": "Reservar saídas pendentes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reservar saídas pendentes": {
+      "main": [
+        [
+          {
+            "node": "Montar requisição Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar requisição Evolution": {
+      "main": [
+        [
+          {
+            "node": "Enviar pela Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar pela Evolution": {
+      "main": [
+        [
+          {
+            "node": "Resultado do envio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resultado do envio": {
+      "main": [
+        [
+          {
+            "node": "Enviou?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviou?": {
+      "main": [
+        [
+          {
+            "node": "Marcar enviada (e fechar o ticket de cadastro)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Registrar falha (volta para a fila com espera)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Reservar saídas pendentes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "staticData": {
+    "node:A cada 5 segundos": {
+      "recurrenceRules": [
+        null
+      ],
+      "recurrenceRuleSignatures": [
+        null
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "3bcb1e4a-bf25-400c-a217-2e92e2653681",
+      "name": "Enviar",
+      "nodeIds": [
+        "705a009a-659d-4b90-9971-c7adc7b30e91",
+        "41fa3337-3d22-4af4-8dbd-0c4365bfe96f",
+        "9e8aa2d1-61ee-451d-abc7-a4863fc3c6c1",
+        "0e5ba544-8c11-476e-ac27-da5f985797a8"
+      ],
+      "description": "Única porta de saída para o WhatsApp (texto e PDF). Um envio por ~1,2 s por execução, para não parecer rajada."
+    }
+  ],
+  "pinData": {},
+  "versionCounter": 1,
+  "sourceWorkflowId": null,
+  "versionMetadata": {
+    "name": null,
+    "description": null
+  }
+}

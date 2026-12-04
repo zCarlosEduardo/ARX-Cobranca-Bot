@@ -5,6 +5,7 @@ services:
   postgres:
     image: postgres:17-alpine
     restart: unless-stopped
+    command: ["postgres", "-c", "max_connections=300"]
     environment:
       POSTGRES_USER: ${POSTGRES_USER}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD}
@@ -107,30 +108,57 @@ services:
     volumes: [evolution_data:/evolution/instances]
     ports: ["8080:8080"]
 
+  # --- n8n em modo fila: o principal cuida dos gatilhos (RabbitMQ, agendadores) e do editor; os workers executam.
+  # Escalar: docker compose ... up -d --scale n8n-worker=4   (cada worker roda N_WORKER_CONCURRENCY execucoes ao mesmo tempo)
   n8n:
     image: n8nio/n8n:stable
     restart: unless-stopped
     depends_on:
       postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
       rabbitmq: { condition: service_healthy }
-    environment:
+    environment: &n8n-env
       DB_TYPE: postgresdb
       DB_POSTGRESDB_HOST: postgres
       DB_POSTGRESDB_DATABASE: ${N8N_DB}
       DB_POSTGRESDB_USER: ${POSTGRES_USER}
       DB_POSTGRESDB_PASSWORD: ${POSTGRES_PASSWORD}
       N8N_ENCRYPTION_KEY: ${N8N_ENCRYPTION_KEY}
-      N8N_BASIC_AUTH_ACTIVE: "true"
-      N8N_BASIC_AUTH_USER: ${N8N_BASIC_AUTH_USER}
-      N8N_BASIC_AUTH_PASSWORD: ${N8N_BASIC_AUTH_PASSWORD}
       GENERIC_TIMEZONE: America/Sao_Paulo
       TZ: America/Sao_Paulo
-      WEBHOOK_URL: http://localhost:5678/
       N8N_RUNNERS_ENABLED: "true"
       EXECUTIONS_DATA_PRUNE: "true"
       EXECUTIONS_DATA_MAX_AGE: "168"
+      # modo fila
+      EXECUTIONS_MODE: queue
+      QUEUE_BULL_REDIS_HOST: redis
+      QUEUE_BULL_REDIS_PORT: "6379"
+      QUEUE_BULL_REDIS_PASSWORD: ${REDIS_PASSWORD}
+      QUEUE_BULL_REDIS_DB: "2"
+      N8N_DEFAULT_BINARY_DATA_MODE: database
+      # Os workflows leem $env.* nos nos Code/SQL. Sem isto o n8n bloqueia o acesso.
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "false"
+      SGA_CHAVE_MESTRA: ${SGA_CHAVE_MESTRA}
+      IDENTIFIER_HMAC_KEY: ${IDENTIFIER_HMAC_KEY}
+      CTX_MAX_CHARS: "20000"          # era 4500: cortava justamente a conversa recente
+      BATCH_WINDOW_SECONDS: "15"
+      BATCH_RESERVE_QTY: "40"         # lotes reservados por rodada de 5 s (cada um vira uma execucao paralela)
+      OUTBOX_RESERVE_QTY: "40"        # envios por rodada; a funcao limita por grupo e por empresa
+      STORAGE_PROVIDER: rustfs
+      SUMMARY_MODEL: ${SUMMARY_MODEL:-gpt-6-luna}
     volumes: [n8n_data:/home/node/.n8n]
     ports: ["5678:5678"]
+
+  n8n-worker:
+    image: n8nio/n8n:stable
+    restart: unless-stopped
+    command: worker --concurrency=${N_WORKER_CONCURRENCY:-15}
+    depends_on:
+      n8n: { condition: service_started }
+      redis: { condition: service_healthy }
+    environment: *n8n-env
+    deploy:
+      replicas: ${N_WORKERS:-2}
 
 volumes:
   pg_data:

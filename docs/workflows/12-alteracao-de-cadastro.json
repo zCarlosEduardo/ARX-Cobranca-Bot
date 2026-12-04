@@ -1,0 +1,317 @@
+{
+  "id": "e8kAHkmtfQf5T7cz",
+  "name": "12 - Alteracao de cadastro",
+  "description": null,
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "ticket_id",
+              "type": "number"
+            },
+            {
+              "name": "company_id",
+              "type": "number"
+            },
+            {
+              "name": "summary",
+              "type": "any"
+            },
+            {
+              "name": "reply"
+            },
+            {
+              "name": "quote_wa_id"
+            },
+            {
+              "name": "mode"
+            }
+          ]
+        }
+      },
+      "id": "08062a80-738a-468d-af6d-180bd0092ff2",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT t.id AS ticket_id, t.company_id, t.group_id, t.origin_ticket_id, t.batch_id, t.state,\n       rg.id AS reg_group_id, rg.group_jid AS reg_jid,\n       og.group_jid AS jid_origem,\n       split_part(COALESCE(NULLIF(trim(pa.display_name), ''), 'consultor'), ' ', 1) AS requester,\n       (SELECT o.wa_message_id FROM outbox o\n         WHERE o.company_id = t.company_id AND o.ticket_id = t.origin_ticket_id AND o.type = 'registration_group_notice'\n           AND o.state = 'sent' ORDER BY o.id DESC LIMIT 1) AS prior_notice_wa,\n       (SELECT string_agg(COALESCE(m.text, m.caption), E'\\n' ORDER BY m.message_timestamp, m.id)\n          FROM ticket_messages tm JOIN messages m ON m.company_id = tm.company_id AND m.id = tm.message_id\n         WHERE tm.company_id = t.company_id AND tm.ticket_id = t.id) AS raw_text,\n       COALESCE((SELECT (cc.value #>> '{}')::boolean FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'registration_auto_apply'), false) AS auto_apply\nFROM tickets t\nJOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id\nJOIN participants pa ON pa.company_id = t.company_id AND pa.id = t.participant_id\nLEFT JOIN routing_rules rr ON rr.company_id = t.company_id AND rr.intent = 'registration_change' AND rr.active\nLEFT JOIN LATERAL (\n  SELECT g.id, g.group_jid FROM wa_groups g\n  WHERE g.company_id = t.company_id AND g.active\n    AND ((rr.target_group_id IS NOT NULL AND g.id = rr.target_group_id)\n         OR (rr.target_group_id IS NULL AND COALESCE(rr.target_role, 'registration') = ANY(g.roles)))\n  ORDER BY g.id LIMIT 1) rg ON true\nWHERE t.id = $1::bigint AND t.company_id = $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.company_id] }}"
+        }
+      },
+      "id": "3e17497f-9c64-4029-b8e0-4c744ac7d1bc",
+      "name": "Carregar contexto do cadastro",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        224,
+        176
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "60d6993e-f388-5235-ae5b-f6952b2de32b",
+              "leftValue": "={{ $json.reg_jid ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5405c4d1-9353-47f9-aba7-d068008552cd",
+      "name": "Tem grupo de Cadastro?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        448,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "bc1c3991-380d-558b-83bf-d98410478438",
+              "leftValue": "={{ $json.auto_apply }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "5867c06c-4fdf-4e61-a372-0029cfa1e056",
+      "name": "Aplicação automática no SGA ligada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        672,
+        80
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "ab77cf4e-2669-41df-b47d-b165c0fe4c28",
+      "name": "Aplicar no SGA (Hugo) - ainda não implementado",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        896,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const l = $('Carregar contexto do cadastro').first().json;\nconst inp = $('Entrada').first().json;\nlet s = inp.summary;\nif (typeof s === 'string') { try { s = JSON.parse(s); } catch (e) { s = {}; } }\ns = s || {};\nconst hora = Number(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false })) % 24;\nconst cump = hora < 12 ? 'Bom dia' : (hora < 18 ? 'Boa tarde' : 'Boa noite');\nconst complemento = !!l.origin_ticket_id;\nconst L = [cump + ', equipe de Cadastro!', ''];\nif (!complemento) {\n  L.push('Solicitação de alteração de cadastro');\n  L.push('Consultor: ' + l.requester);\n} else {\n  L.push('Informação adicional sobre o pedido anterior' + (l.requester ? ' do consultor ' + l.requester : '') + ' (mensagem citada acima):');\n}\nif (s.associado) L.push('Associado: ' + s.associado);\nif (s.placa) L.push('Placa: ' + s.placa);\nif (s.cpf) L.push('CPF: ' + s.cpf);\nif (!complemento && s.alteracao) L.push('Alteração: ' + s.alteracao);\nif (s.rotulo_valor && s.valor) L.push(s.rotulo_valor + ': ' + s.valor);\nif (s.obs) L.push('Obs: ' + s.obs);\nif (complemento && !s.valor && !s.obs && !s.placa && !s.cpf && l.raw_text) L.push('\"' + l.raw_text + '\"');\nL.push('');\nL.push(complemento ? 'Obrigado!' : 'Poderiam entrar em contato com ele para verificar e dar uma devolutiva? Obrigado!');\nreturn { json: { ticket_id: l.ticket_id, company_id: l.company_id, batch_id: l.batch_id, group_id: l.group_id,\n  reg_group_id: l.reg_group_id, reg_jid: l.reg_jid, jid_origem: l.jid_origem, group_text: L.join('\\n'),\n  prior_notice_wa: l.prior_notice_wa || '', reply: String(inp.reply || '').trim(), quote_wa_id: inp.quote_wa_id || '',\n  mode: inp.mode || 'active' } };"
+      },
+      "id": "b88f2a1a-aaac-4221-aa89-5e642c84ffcc",
+      "name": "Montar aviso ao Cadastro",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1184,
+        224
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  CASE WHEN $3::text <> '' THEN enqueue_outbox(\n    p_company := $1::bigint, p_destination_jid := $3::text, p_type := 'registration_group_notice', p_text := $4::text,\n    p_key := 'ticket:' || $2::text || ':reg_group', p_mode := $5::text, p_group := $6::bigint, p_ticket := $2::bigint,\n    p_batch := $7::bigint, p_quote := NULLIF($8::text, '')) END AS group_outbox_id,\n  CASE WHEN $9::text <> '' THEN enqueue_outbox(\n    p_company := $1::bigint, p_destination_jid := $10::text, p_type := 'registration_consultant_notice', p_text := $9::text,\n    p_key := 'ticket:' || $2::text || ':reg_consultant', p_mode := $5::text, p_group := $11::bigint, p_ticket := $2::bigint,\n    p_batch := $7::bigint, p_quote := NULLIF($12::text, '')) END AS consultant_outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.ticket_id, $json.reg_jid, $json.group_text, $json.mode, $json.reg_group_id, $json.batch_id, $json.prior_notice_wa, $json.reply, $json.jid_origem, $json.group_id, $json.quote_wa_id] }}"
+        }
+      },
+      "id": "90bde62b-4039-48f0-9435-ae15a993ce53",
+      "name": "Enfileirar avisos (grupo e consultor)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1408,
+        224
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE tickets SET state = 'awaiting_human', human_reason = 'no_registration_group'\nWHERE id = $1::bigint AND company_id = $2::bigint AND state NOT IN ('finished', 'expired', 'cancelled')\nRETURNING id AS ticket_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.company_id] }}"
+        }
+      },
+      "id": "4c9ba66f-dd91-46bd-baf8-5d4f7f1aeca5",
+      "name": "Sem grupo de Cadastro: ticket para humano",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        672,
+        272
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Carregar contexto do cadastro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Carregar contexto do cadastro": {
+      "main": [
+        [
+          {
+            "node": "Tem grupo de Cadastro?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem grupo de Cadastro?": {
+      "main": [
+        [
+          {
+            "node": "Aplicação automática no SGA ligada?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sem grupo de Cadastro: ticket para humano",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aplicação automática no SGA ligada?": {
+      "main": [
+        [
+          {
+            "node": "Aplicar no SGA (Hugo) - ainda não implementado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar aviso ao Cadastro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aplicar no SGA (Hugo) - ainda não implementado": {
+      "main": [
+        [
+          {
+            "node": "Montar aviso ao Cadastro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar aviso ao Cadastro": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar avisos (grupo e consultor)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "all",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "staticData": null,
+  "nodeGroups": [
+    {
+      "id": "b0a7b536-b009-446c-970e-90a66449cdb8",
+      "name": "Avisos (manual, em produção)",
+      "nodeIds": [
+        "b88f2a1a-aaac-4221-aa89-5e642c84ffcc",
+        "90bde62b-4039-48f0-9435-ae15a993ce53"
+      ],
+      "description": "Aviso ao grupo de Cadastro e confirmação ao consultor, ambos pela outbox com chave por ticket (sem duplicar)."
+    }
+  ],
+  "pinData": {},
+  "versionCounter": 1,
+  "sourceWorkflowId": null,
+  "versionMetadata": {
+    "name": null,
+    "description": null
+  }
+}

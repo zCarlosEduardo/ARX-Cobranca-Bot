@@ -1,0 +1,1332 @@
+{
+  "name": "06 - Consultar associado (SGA)",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "intent"
+            },
+            {
+              "name": "lookup_type"
+            },
+            {
+              "name": "lookup_value"
+            },
+            {
+              "name": "company_id",
+              "type": "number"
+            },
+            {
+              "name": "informed_name"
+            },
+            {
+              "name": "requester"
+            },
+            {
+              "name": "origin_group"
+            },
+            {
+              "name": "goal"
+            }
+          ]
+        }
+      },
+      "id": "07940816-9a48-4ae8-9236-9479f232b87b",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        624,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const e = $json;\nconst cpfOk = c => {\n  if (c.length !== 11 || /^(\\d)\\1{10}$/.test(c)) return false;\n  const dv = n => { let s = 0; for (let i = 0; i < n; i++) s += +c[i] * (n + 1 - i); const r = (s * 10) % 11; return r === 10 ? 0 : r; };\n  return dv(9) === +c[9] && dv(10) === +c[10];\n};\nconst t = String(e.lookup_type || '').toLowerCase().trim();\nconst tipo = t === 'plate' ? 'placa' : t;            // internamente o fluxo 06 continua falando placa/cpf\nlet valor = String(e.lookup_value || ''), ok = false;\nif (tipo === 'placa') {\n  valor = valor.toUpperCase().replace(/[^A-Z0-9]/g, '');\n  ok = /^[A-Z]{3}\\d[A-Z0-9]\\d{2}$/.test(valor);\n} else if (tipo === 'cpf') {\n  valor = valor.replace(/\\D/g, '').padStart(11, '0');\n  ok = cpfOk(valor);\n}\nreturn { json: { intencao: e.intent === 'payment_slip' ? 'boleto' : 'situacao', tipo, valor, empresa_id: e.company_id,\n  nome_informado: e.informed_name || '', solicitante: e.requester || '', grupo_origem: e.origin_group || '', goal: (e.goal === 'activate' || e.goal === 'ativar') ? 'ativar' : (e.goal === 'after_inspection' ? 'pos_revistoria' : ''),\n  status: ok && e.company_id ? 'ok' : 'erro_entrada' } };"
+      },
+      "id": "36f8f0e8-07b3-4ea3-a2ca-1f14e60529c2",
+      "name": "Validar entrada",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        864,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "0c3384fd-a6e2-444c-b1b3-8a147b29c878",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "ok",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "e7b2146d-b9b5-476b-b143-a5a3f033f6b6",
+      "name": "Entrada ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1104,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT pgp_sym_decrypt(token_encrypted, $1::text) AS token, COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $2::bigint AND cc.key = 'outsourcing_after_days'), 30) AS outsourcing_days, COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $2::bigint AND cc.key = 'new_contract_after_days'), 120) AS new_contract_days, COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $2::bigint AND cc.key = 'boleto_lookback_days'), 365) AS lookback_days, COALESCE((SELECT (cc.value #>> '{}')::boolean FROM company_config cc WHERE cc.company_id = $2::bigint AND cc.key = 'auto_activate_no_open_boleto'), false) AS auto_activate, COALESCE((SELECT (cc.value #>> '{}')::boolean FROM company_config cc WHERE cc.company_id = $2::bigint AND cc.key = 'outsourcing_after_inspection'), false) AS terc_after_inspection FROM company_sga WHERE company_id = $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$env.SGA_CHAVE_MESTRA, $('Validar entrada').item.json.empresa_id] }}"
+        }
+      },
+      "id": "64b1cdce-927c-4ac9-b572-29da5487f6b2",
+      "name": "Buscar token",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1344,
+        336
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "75bb2843-8afc-47ab-8583-8ec3a859e66b",
+              "leftValue": "={{ $json.token }}",
+              "rightValue": "",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "796e023f-59b9-4254-a4c9-ea2a1e04ee28",
+      "name": "Tem token?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        1584,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "return { json: { ...$('Validar entrada').item.json, status: 'erro_token' } };\n"
+      },
+      "id": "922e3b8a-5683-417d-9d30-bae4b7f67c02",
+      "name": "Sem token",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1584,
+        688
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $('Validar entrada').item.json.tipo }}",
+                    "rightValue": "placa",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "b07f7b4e-46c2-44b0-acb0-f0121198138c"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Placa"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "230cfb31-940f-4aa7-b131-dbc1ebc6a348",
+                    "leftValue": "={{ $('Validar entrada').item.json.tipo }}",
+                    "rightValue": "cpf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CPF"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "fd5c284a-b933-4d51-9c04-f099fa1d4272",
+      "name": "Tipo da busca",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        1824,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hinova.com.br/api/sga/v2/veiculo/buscar/{{ $('Validar entrada').item.json.valor }}/placa",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Buscar token').item.json.token }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "fd9b8019-3bad-4271-83bc-1e263b8a59fd",
+      "name": "Buscar veículo",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2064,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $json;\nconst ctx = $('Validar entrada').item.json;\nconst base = { ...ctx };\nif (r.error || r.statusCode === undefined) return { json: { ...base, status: 'erro' } };\nif (r.statusCode === 401 || r.statusCode === 403) return { json: { ...base, status: 'erro_token' } };\nif (r.statusCode >= 500) return { json: { ...base, status: 'erro' } };\nconst lista = Array.isArray(r.body) ? r.body : [];\nif (r.statusCode === 404 || lista.length === 0) return { json: { ...base, status: 'nao_encontrado' } };\nif (lista.length > 1) return { json: { ...base, status: 'multiplos' } };\nconst v = lista[0];\nreturn { json: { ...base, status: 'ok',\n  nome_completo: v.nome, cpf: String(v.cpf || '').replace(/\\D/g, ''),\n  codigo_associado: v.codigo_associado, placa: v.placa,\n  modelo: String(v.modelo || '').trim(), situacao_veiculo: v.descricao_situacao } };\n"
+      },
+      "id": "2fdd47f9-e220-4a85-9526-09ab9e27e932",
+      "name": "Avaliar veículo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2304,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "c46f3539-2282-4932-892d-d87e1ff54e24",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "ok",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bb33e390-4407-413a-86cf-e5035833dd68",
+      "name": "Status ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        2544,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hinova.com.br/api/sga/v2/buscar/situacao-associado/{{ $json.cpf }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Buscar token').item.json.token }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "5383d127-cee2-447f-a984-f14b37691035",
+      "name": "Situação do associado",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2784,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $json;\nconst c = $('Avaliar veículo').item.json;\nif (c.status !== 'ok') return { json: c };\nif (r.error || r.statusCode === undefined || r.statusCode >= 500) return { json: { ...c, status: 'erro' } };\nif (r.statusCode === 401 || r.statusCode === 403) return { json: { ...c, status: 'erro_token' } };\nconst s = Array.isArray(r.body) ? r.body[0] : r.body;\nif (!s || !s.descricao) return { json: { ...c, status: 'erro' } };\nreturn { json: { ...c, situacao_associado: String(s.descricao || '').trim().toUpperCase() } };\n"
+      },
+      "id": "e549ea3a-a154-42ec-a427-bc5b9bd88988",
+      "name": "Montar placa",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3024,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=https://api.hinova.com.br/api/sga/v2/associado/buscar/{{ $('Validar entrada').item.json.valor }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Buscar token').item.json.token }}"
+            }
+          ]
+        },
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "4c98e4f9-9105-491b-bb14-25bfa9fcffbc",
+      "name": "Buscar associado",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        2064,
+        512
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const r = $json;\nconst ctx = $('Validar entrada').item.json;\nconst base = { ...ctx };\nif (r.error || r.statusCode === undefined) return { json: { ...base, status: 'erro' } };\nif (r.statusCode === 401 || r.statusCode === 403) return { json: { ...base, status: 'erro_token' } };\nif (r.statusCode >= 500) return { json: { ...base, status: 'erro' } };\nconst a = Array.isArray(r.body) ? r.body[0] : r.body;\nif (r.statusCode === 404 || !a || !a.codigo_associado) return { json: { ...base, status: 'nao_encontrado' } };\nreturn { json: { ...base, status: 'ok',\n  nome_completo: a.nome, cpf: ctx.valor, codigo_associado: a.codigo_associado,\n  situacao_associado: String(a.descricao_situacao || '').trim().toUpperCase(),\n  veiculos: (a.veiculos || []).map(v => ({\n    placa: String(v.placa || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase(),\n    situacao: v.situacao })) } };\n"
+      },
+      "id": "d79790be-6b45-44b1-8b42-968eb6a11b06",
+      "name": "Avaliar associado",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2304,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $json;\nif (c.status !== 'ok') return { json: c };\n\nconst nz = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();\nconst sit = String(c.situacao_associado || '').toUpperCase();\n// Inadimplente = qualquer status que CONTENHA 'inadimpl' (ex.: 'Inadimplente - Pendente'), no associado ou no veiculo.\nconst inadimplente = nz(c.situacao_associado).includes('inadimpl') || nz(c.situacao_veiculo).includes('inadimpl');\nif (sit !== 'ATIVO' && !inadimplente)\n  return { json: { ...c, status: 'humano', motivo: 'inativo', detalhe: 'situacao_' + sit.toLowerCase() } };\nc.inadimplente = inadimplente;\n\nconst part = ['de','da','do','das','dos','e'];\nconst norm = s => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '')\n  .toLowerCase().replace(/[^a-z\\s]/g, ' ').split(/\\s+/).filter(t => t && !part.includes(t));\nconst lev = (a, b) => { const d = Array.from({length: a.length+1}, (_, i) => [i]);\n  for (let j = 1; j <= b.length; j++) d[0][j] = j;\n  for (let i = 1; i <= a.length; i++) for (let j = 1; j <= b.length; j++)\n    d[i][j] = Math.min(d[i-1][j]+1, d[i][j-1]+1, d[i-1][j-1] + (a[i-1] === b[j-1] ? 0 : 1));\n  return d[a.length][b.length]; };\n\nconst inf = norm(c.nome_informado), full = norm(c.nome_completo);\nif (inf.length === 0) return { json: { ...c, nome_confere: 'sem_nome' } };\n\nlet exato = 0, aprox = 0, falta = 0;\nfor (const t of inf) {\n  if (full.includes(t)) exato++;\n  else if (t.length >= 5 && full.some(f => lev(t, f) <= 1)) aprox++;\n  else falta++;\n}\nlet nome_confere;\nif (falta === 0 && aprox === 0) nome_confere = 'sim';\nelse if (exato + aprox === 0) nome_confere = 'nao';\nelse nome_confere = 'cinza';\n\nreturn { json: { ...c, nome_confere,\n  status: nome_confere === 'nao' ? 'humano' : 'ok',\n  motivo: nome_confere === 'nao' ? 'divergencia_nome' : undefined } };\n"
+      },
+      "id": "3f0bb112-e809-426a-9c30-db1e55684d70",
+      "name": "Porteiro",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3328,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "baf9ffe2-b387-496d-be01-d61d9a3e0214",
+              "leftValue": "={{ $json.nome_confere }}",
+              "rightValue": "cinza",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bd812888-e985-42cf-901c-d47f19723758",
+      "name": "Nome em dúvida?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        3552,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "promptType": "define",
+        "text": "=Estes dois nomes podem ser da mesma pessoa, considerando apenas variação de grafia, acento, letra dobrada ou abreviação?\nNome informado: {{ $json.nome_informado }}.\nNome no cadastro: {{ $json.nome_completo }}.\nResponda uma palavra: sim, não ou incerto.\n",
+        "batching": {}
+      },
+      "id": "f5e64b79-5e47-4974-b66e-dbfcf6e5c062",
+      "name": "Basic LLM Chain",
+      "type": "@n8n/n8n-nodes-langchain.chainLlm",
+      "typeVersion": 1.9,
+      "position": [
+        3776,
+        112
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "model": {
+          "__rl": true,
+          "value": "gpt-6-luna",
+          "mode": "list",
+          "cachedResultName": "gpt-6-luna"
+        },
+        "builtInTools": {},
+        "options": {}
+      },
+      "id": "f0d68ec6-f991-4d8e-a381-c58a6185b19a",
+      "name": "GPT Luna 6 ",
+      "type": "@n8n/n8n-nodes-langchain.lmChatOpenAi",
+      "typeVersion": 1.3,
+      "position": [
+        3840,
+        336
+      ],
+      "credentials": {
+        "openAiApi": {
+          "id": "Ol4Q9tiDZgTldzW6",
+          "name": "API Jorge"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Porteiro').item.json;\nconst r = String($json.text || $json.output || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g,'').trim().toLowerCase();\nif (r === 'sim') return { json: { ...c, nome_confere: 'sim' } };\nreturn { json: { ...c, nome_confere: r === 'nao' ? 'nao' : 'incerto',\n  status: 'humano', motivo: 'divergencia_nome' } };\n"
+      },
+      "id": "28d29baa-e777-4bff-8129-d89c4834744a",
+      "name": "Aplicar IA",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4128,
+        112
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "f7276721-5e8c-4d51-bc6b-96e49c619985",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "ok",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "647c1cae-4bc5-4851-8801-aa4b207584fc",
+      "name": "Segue?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        4352,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "77f61fb6-b27a-4e7e-a85b-44a273e278c4",
+              "leftValue": "={{ ($json.intencao === 'boleto' || (($json.goal === 'ativar' || $json.goal === 'pos_revistoria') && $json.inadimplente === true)) ? 'sim' : 'nao' }}",
+              "rightValue": "sim",
+              "operator": {
+                "type": "string",
+                "operation": "equals",
+                "name": "filter.operator.equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "cf80a908-bbd1-4113-9c81-60b5bf0e8261",
+      "name": "Quer boleto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        4576,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "0c7c092a-d959-450b-9436-cc5d75228658",
+              "leftValue": "={{ $json.inadimplente === true ? 'sim' : 'nao' }}",
+              "rightValue": "sim",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "09b66a99-5208-45b5-8be5-11b52aae5179",
+      "name": "Inadimplente?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        4960,
+        304
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Boleto em aberto: a API aceita no maximo 90 dias entre data inicial e final (doc SGA v2).\n// Gera N janelas de 90 dias, do futuro (hoje+30) para tras ate lookback_days (company_config.boleto_lookback_days, padrao 365).\nconst base = $input.first().json;\nconst fmt = d => String(d.getDate()).padStart(2,'0') + '/' + String(d.getMonth()+1).padStart(2,'0') + '/' + d.getFullYear();\nconst dia = 86400000, agora = Date.now();\nlet volta = 365;\ntry { volta = Number($('Buscar token').first().json.lookback_days) || 365; } catch (e) {}\nvolta = Math.min(Math.max(volta, 90), 1825);\nconst out = [];\nlet fim = agora;   // v4c: termina hoje (sem data futura)\nconst limite = agora - volta*dia;\nwhile (fim > limite && out.length < 25) {\n  const ini = fim - 84*dia;               // 85 dias contando os extremos (margem sob o limite de 90)\n  out.push({ json: { ...base, ini: fmt(new Date(ini)), fim: fmt(new Date(fim)), janela: out.length + 1 } });\n  fim = ini - dia;\n}\nreturn out;\n"
+      },
+      "id": "ecc7017e-6982-44cd-8d1d-afe6d3ed6ebc",
+      "name": "Janelas",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        4944,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.tipo }}",
+                    "rightValue": "placa",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "b07f7b4e-46c2-44b0-acb0-f0121198138c"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "Placa"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 4
+                },
+                "conditions": [
+                  {
+                    "id": "230cfb31-940f-4aa7-b131-dbc1ebc6a348",
+                    "leftValue": "={{ $json.tipo }}",
+                    "rightValue": "cpf",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals",
+                      "name": "filter.operator.equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "CPF"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "21890e01-2474-45ed-9a8b-1268a0d141d4",
+      "name": "Tipo do boleto",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.5,
+      "position": [
+        5184,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hinova.com.br/api/sga/v2/listar/boleto-associado-veiculo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Buscar token').first().json.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"placa\": \"{{ String($json.placa).toUpperCase().replace(/[^A-Z0-9]/g, '').replace(/^([A-Z]{3})/, '$1-') }}\",\n  \"data_vencimento_inicial\": \"{{ $json.ini }}\",\n  \"data_vencimento_final\": \"{{ $json.fim }}\",\n  \"link_boleto\": true\n}\n",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "cf5cc3e2-3eb6-4cbe-9679-9fed4158cbbb",
+      "name": "Listar boletos Placa",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5424,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.hinova.com.br/api/sga/v2/listar/boleto-associado-veiculo",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $('Buscar token').first().json.token }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={\n  \"cpf_associado\": \"{{ $json.cpf }}\",\n  \"data_vencimento_inicial\": \"{{ $json.ini }}\",\n  \"data_vencimento_final\": \"{{ $json.fim }}\",\n  \"link_boleto\": true\n}\n",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          }
+        }
+      },
+      "id": "e2836361-ad54-430d-90a1-a3f4e2ba174b",
+      "name": "Listar boletos CPF",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        5424,
+        512
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const ctx = $('Janelas').first().json;\nconst base = { intencao: ctx.intencao, tipo: ctx.tipo, valor: ctx.valor,\n  empresa_id: ctx.empresa_id, nome_informado: ctx.nome_informado,\n  nome_completo: ctx.nome_completo, nome_confere: ctx.nome_confere,\n  codigo_associado: ctx.codigo_associado, placa: ctx.placa,\n  situacao_associado: ctx.situacao_associado, solicitante: ctx.solicitante,\n  grupo_origem: ctx.grupo_origem, goal: ctx.goal, inadimplente: ctx.inadimplente,\n  situacao_veiculo: ctx.situacao_veiculo };\nconst nz = s => String(s || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase();\n\nlet falhou = 0, janelas = 0, todos = [], falhas = [];\nconst jan = $('Janelas').all();\nconst limpa = s => String(s == null ? '' : s).replace(/\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}/g, '[CPF]').slice(0, 160);\nfor (const it of $input.all()) {\n  const r = it.json; janelas++;\n  const j = (jan[janelas - 1] || {}).json || {};\n  const reg = (st) => { if (falhas.length < 4) falhas.push({ janela: j.ini + ' a ' + j.fim, status: st, msg: limpa(r.error ? (r.error.message || r.error) : (typeof r.body === 'string' ? r.body : JSON.stringify(r.body))) }); };\n  if (r.statusCode === 401 || r.statusCode === 403)\n    return [{ json: { ...base, status: 'erro_token', motivo: 'erro_sga' } }];\n  if (r.error || r.statusCode === undefined || r.statusCode >= 500) { falhou++; reg(r.statusCode); continue; }\n  if (r.statusCode === 406 && /n[ãa]o foram encontrados boletos/i.test(typeof r.body === 'string' ? r.body : JSON.stringify(r.body || ''))) continue;\n  if (r.statusCode >= 400 && r.statusCode !== 404) { falhou++; reg(r.statusCode); continue; }   // 400 (periodo invalido etc.) NAO e \"sem boleto\"\n  if (Array.isArray(r.body)) todos.push(...r.body);\n}\nlet LIM_TERC = 30, LIM_NOVO = 120;\ntry { const t = $('Buscar token').first().json; LIM_TERC = Number(t.outsourcing_days) || 30; LIM_NOVO = Number(t.new_contract_days) || 120; } catch (e) {}\n\nlet AUTO_ATIVA = false, TERC_DEPOIS = false;\ntry { const t = $('Buscar token').first().json; AUTO_ATIVA = t.auto_activate === true; TERC_DEPOIS = t.terc_after_inspection === true; } catch (e) {}\nconst dia = 86400000, hoje = Date.now();\nconst diasData = b => Math.floor((hoje - new Date(String(b.data_vencimento).slice(0,10) + 'T12:00:00').getTime()) / dia);\n// atraso: preferir o campo da API; senao calcular pela data\nconst dias = b => (b.quantidade_dias_vencidos !== undefined && b.quantidade_dias_vencidos !== null && b.quantidade_dias_vencidos !== '' && !isNaN(Number(b.quantidade_dias_vencidos)))\n  ? Math.max(Number(b.quantidade_dias_vencidos), 0) : Math.max(diasData(b), 0);\n// \"aberto\" por texto, sem acento/maiuscula: nao depende de codigo fixo\nconst aberto = b => nz(b.situacao_boleto).includes('abert');\nconst abertos = todos.filter(b => aberto(b) && b.data_vencimento)\n  .sort((a, b) => String(b.data_vencimento).localeCompare(String(a.data_vencimento)));   // mais novo primeiro\n\n// diagnostico (sem dado pessoal): vai para ticket_events.detail\nconst diag = { janelas, janelas_com_falha: falhou, falhas, boletos_retornados: todos.length, abertos: abertos.length,\n  situacoes_vistas: [...new Set(todos.map(b => String(b.situacao_boleto || '')))].slice(0, 6),\n  descricao_situacao: String(base.situacao_associado || '').slice(0, 40),\n  situacao_veiculo: String(base.situacao_veiculo || '').slice(0, 40),\n  mais_antigo_dias: abertos.length ? Math.max(...abertos.map(dias)) : null,\n  cortes: { terceirizada: LIM_TERC, novo_contrato: LIM_NOVO } };\n\n// v4d: ativacao de inadimplente NAO depende do boleto. Se a busca falhou, segue para revistoria (atraso desconhecido) e avisa a equipe tecnica.\nif (abertos.length === 0 && falhou > 0 && todos.length === 0 && base.inadimplente === true && base.goal === 'ativar')\n  return [{ json: { ...base, status: 'revistoria', terceirizada: false, motivo: 'inadimplente_sem_boleto_aberto', detalhe: 'boleto_indisponivel', dias_atraso: null, debito_vencimento: null, diag } }];\nif (abertos.length === 0 && falhou > 0 && todos.length === 0)\n  return [{ json: { ...base, status: 'erro', motivo: 'erro_sga', diag } }];   // falha NUNCA vira \"sem boleto\"\n\n// inadimplente sem NENHUM boleto em aberto: sem revistoria; o SGA passa para ativo sozinho no dia seguinte\nif (AUTO_ATIVA && base.inadimplente === true && abertos.length === 0 && falhou === 0)\n  return [{ json: { ...base, status: 'sem_boleto', motivo: 'inadimplente_sem_boleto_aberto', diag } }];\n\nif (base.inadimplente === true) {\n  // atraso = debito vencido MAIS ANTIGO ainda aberto; sem boleto no filtro -> usa o ultimo em aberto\n  const vencidos = abertos.filter(b => dias(b) > 0);\n  const ref = vencidos.length ? vencidos[vencidos.length - 1] : (abertos[0] || null);\n  const atraso = ref ? dias(ref) : null;\n  if (atraso !== null && atraso > LIM_NOVO)\n    return [{ json: { ...base, status: 'humano', motivo: 'novo_contrato', dias_atraso: atraso, diag } }];\n  // revistoria SEMPRE; terceirizada so define de onde vem o boleto e avisa o grupo\n  const terc = atraso !== null && atraso > LIM_TERC;\n  // depois da revistoria aprovada: acima do limite vai para a terceirizada; ate o limite segue para o envio do boleto (codigo abaixo)\n  if (base.goal === 'pos_revistoria' && terc)\n    return [{ json: { ...base, status: 'encaminhar_terceirizada', terceirizada: true, motivo: 'inadimplente_acima_limite',\n      dias_atraso: atraso, debito_vencimento: ref ? ref.data_vencimento : null, diag } }];\n  if (base.goal !== 'pos_revistoria')\n  return [{ json: { ...base, status: 'revistoria', terceirizada: terc, terc_depois: TERC_DEPOIS,\n    motivo: ref ? (terc ? 'inadimplente_acima_limite' : 'inadimplente_ate_limite') : 'inadimplente_sem_boleto_aberto',\n    dias_atraso: atraso, debito_vencimento: ref ? ref.data_vencimento : null, diag } }];\n}\n\nif (abertos.length === 0) {\n  const ativo = String(base.situacao_associado).toUpperCase() === 'ATIVO';\n  return [{ json: { ...base, status: ativo ? 'sem_boleto' : 'humano', motivo: ativo ? null : 'sem_boleto', diag } }];\n}\nconst b = abertos[0];\nconst atraso = dias(b);\nif (atraso > LIM_TERC)\n  return [{ json: { ...base, status: 'humano', motivo: 'consulta_humano', detalhe: 'ativo_vencido_acima_limite', dias_atraso: atraso, diag } }];\nconst link = /^https?:\\/\\//.test(b.link_boleto || '') ? b.link_boleto : null;\nif (!link)\n  return [{ json: { ...base, status: 'humano', motivo: 'consulta_humano', detalhe: 'sem_link', diag } }];\nreturn [{ json: { ...base, status: 'ok_boleto',\n  boleto: { nosso_numero: b.nosso_numero, vencimento: b.data_vencimento,\n    valor: b.valor_boleto, tipo: b.tipo_boleto, link, pix: (b.pix && b.pix.copia_cola) || null, dias_atraso: atraso },\n  outros_abertos: abertos.length - 1, diag } }];\n"
+      },
+      "id": "2d7d48e1-11c2-4b73-a77d-d808ffc1d1e3",
+      "name": "Escolher boleto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        5664,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict",
+            "version": 4
+          },
+          "conditions": [
+            {
+              "id": "6a6c9a81-5067-4868-a781-6e991563c973",
+              "leftValue": "={{ $json.status }}",
+              "rightValue": "ok_boleto",
+              "operator": {
+                "type": "string",
+                "operation": "equals"
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6a2b3f12-9911-4442-b686-a6cf12bf2e9f",
+      "name": "Tem boleto?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.4,
+      "position": [
+        5904,
+        336
+      ]
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.boleto.link }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "file"
+            }
+          }
+        }
+      },
+      "id": "f47a143a-898f-4e7b-aa22-35d26364ad5e",
+      "name": "Baixar boleto",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        6144,
+        176
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Escolher boleto').item.json;\nconst r = $input.item.json || {};\nconst bin0 = $input.item.binary && $input.item.binary.data;\nlet buf = null;\nif (bin0) { try { buf = await this.helpers.getBinaryDataBuffer(0, 'data'); } catch (e) { buf = null; } }\nconst ehPdf = b => !!b && b.length > 5 && b.slice(0, 5).toString('latin1') === '%PDF-';\nlet pdf = ehPdf(buf), saltos = 0, url = String(c.boleto && c.boleto.link || '');\nconst trechos = [];\n// o link curto do SGA pode devolver uma pagina HTML que aponta para o PDF: segue ate 3 redirecionamentos\nwhile (!pdf && buf && saltos < 3) {\n  const html = buf.slice(0, 4000).toString('utf8');\n  trechos.push(html.slice(0, 160).replace(/\\d{6,}/g, '#'));\n  const m = html.match(/https?:\\/\\/[^\\s\"'<>\\\\]+/i);\n  if (!m) break;\n  const prox = m[0].replace(/&amp;/g, '&');\n  if (prox === url) break;\n  try {\n    const resp = await this.helpers.httpRequest({ url: prox, method: 'GET', encoding: 'arraybuffer', returnFullResponse: true, ignoreHttpStatusCode: true, timeout: 20000 });\n    buf = Buffer.from(resp.body); url = prox; saltos++; pdf = ehPdf(buf);\n  } catch (e) { trechos.push('erro_salto'); break; }\n}\nconst dl = { status_http: r.statusCode ?? null, mime: bin0 ? String(bin0.mimeType || '') : null, tamanho: buf ? buf.length : 0, saltos,\n  host: String(c.boleto && c.boleto.link || '').replace(/^https?:\\/\\//, '').split('/')[0].slice(0, 60), trechos: trechos.slice(0, 2) };\nif (!pdf && trechos.some(t => /prazo para emiss/i.test(t) && /expirou/i.test(t)))\n  return { json: { ...c, status: 'humano', motivo: 'consulta_humano', detalhe: 'boleto_expirado', diag: { ...(c.diag || {}), download: dl } } };\nif (!pdf) return { json: { ...c, status: 'erro', motivo: 'falha_download', diag: { ...(c.diag || {}), download: dl } } };\nconst binary = await this.helpers.prepareBinaryData(buf, 'boleto_' + c.boleto.vencimento + '.pdf', 'application/pdf');\nreturn { json: c, binary: { data: binary } };\n"
+      },
+      "id": "638e0ed0-eecf-4632-881a-bacbbf9141db",
+      "name": "Conferir Arquivo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6384,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return { json: { ...$('Escolher boleto').item.json, status: 'erro', motivo: 'falha_download', diag: { ...($('Escolher boleto').item.json.diag || {}), download: { sem_resposta: true } } } };\n"
+      },
+      "id": "a5e5e381-105a-4a66-a88e-656dda536fcb",
+      "name": "Dados do Erro",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6384,
+        512
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Saida unica do fluxo 06. Contrato: status, acao, motivo, associado, boleto, revistoria, aviso_grupo, diag\nconst c = $json;\nconst diverge = c.status === 'humano' && c.motivo === 'divergencia_nome';\nconst status = diverge ? 'nome_diverge' : ((c.status === 'ok') ? 'ok_situacao' : c.status);\nconst mapa = { ok_boleto: 'enviar_boleto', ok_situacao: 'informar_situacao',\n  sem_boleto: 'informar_sem_boleto', revistoria: 'solicitar_revistoria',\n  nao_encontrado: 'pedir_dados', erro_entrada: 'pedir_dados',\n  nome_diverge: 'pedir_confirmacao', encaminhar_terceirizada: 'encaminhar_terceirizada',\n  erro: 'aguardar_sga', erro_token: 'humano',\n  multiplos: 'humano', humano: 'humano' };\nconst nomeOk = c.nome_confere === 'sim';\nconst primeiros = String(c.nome_completo || '').split(/\\s+/).slice(0, 2).join(' ');\nconst mostra = ['ok_boleto','ok_situacao','sem_boleto','revistoria','encaminhar_terceirizada'].includes(status)\n  || (status === 'humano' && c.motivo === 'novo_contrato');\n// motivo padronizado (CHECK de tickets.human_reason)\nconst motivo = c.status === 'erro_token' ? 'erro_sga'\n  : c.status === 'multiplos' ? 'consulta_humano'\n  : c.status === 'nao_encontrado' ? 'nao_encontrado'\n  : (c.motivo || null);\nconst terc = status === 'revistoria' && c.terceirizada === true;\nreturn {\n  json: {\n    status, acao: mapa[status] || 'humano',\n    motivo,\n    detalhe: c.detalhe || null,\n    objetivo: c.goal || null,\n    aviso_interno: ['erro_token','erro'].includes(status) || c.detalhe === 'boleto_indisponivel',\n    associado: mostra ? { nome: nomeOk ? primeiros : null, situacao: c.situacao_associado } : null,\n    boleto: c.boleto || null,\n    outros_abertos: c.outros_abertos ?? null,\n    dias_atraso: c.dias_atraso ?? null,\n    terceirizada: terc,\n    revistoria: status === 'revistoria' ? {\n      placa: c.placa || null, codigo_associado: c.codigo_associado || null,\n      situacao_veiculo: c.situacao_veiculo || null, situacao_associado: c.situacao_associado || null,\n      dias_atraso: c.dias_atraso ?? null, terceirizada: terc } : null,\n    aviso_grupo: (status === 'encaminhar_terceirizada' || (terc && c.terc_depois !== true)) ? {\n      associado: c.nome_completo, placa: c.placa || null,\n      codigo_associado: c.codigo_associado, situacao: c.situacao_associado,\n      dias_atraso: c.dias_atraso ?? null,\n      solicitante: c.solicitante || null, origem: c.grupo_origem || null } : null,\n    diag: c.diag || null\n  }\n};\n"
+      },
+      "id": "c976a2ca-126d-4117-8881-3ce232fbd36a",
+      "name": "Montar saída",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        6784,
+        1088
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Validar entrada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar entrada": {
+      "main": [
+        [
+          {
+            "node": "Entrada ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Entrada ok?": {
+      "main": [
+        [
+          {
+            "node": "Buscar token",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar token": {
+      "main": [
+        [
+          {
+            "node": "Tem token?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem token?": {
+      "main": [
+        [
+          {
+            "node": "Tipo da busca",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Sem token",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Sem token": {
+      "main": [
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tipo da busca": {
+      "main": [
+        [
+          {
+            "node": "Buscar veículo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Buscar associado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar veículo": {
+      "main": [
+        [
+          {
+            "node": "Avaliar veículo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avaliar veículo": {
+      "main": [
+        [
+          {
+            "node": "Status ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Status ok?": {
+      "main": [
+        [
+          {
+            "node": "Situação do associado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Situação do associado": {
+      "main": [
+        [
+          {
+            "node": "Montar placa",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar placa": {
+      "main": [
+        [
+          {
+            "node": "Porteiro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Buscar associado": {
+      "main": [
+        [
+          {
+            "node": "Avaliar associado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avaliar associado": {
+      "main": [
+        [
+          {
+            "node": "Porteiro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Porteiro": {
+      "main": [
+        [
+          {
+            "node": "Nome em dúvida?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Nome em dúvida?": {
+      "main": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Segue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Basic LLM Chain": {
+      "main": [
+        [
+          {
+            "node": "Aplicar IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aplicar IA": {
+      "main": [
+        [
+          {
+            "node": "Segue?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "GPT Luna 6 ": {
+      "ai_languageModel": [
+        [
+          {
+            "node": "Basic LLM Chain",
+            "type": "ai_languageModel",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Segue?": {
+      "main": [
+        [
+          {
+            "node": "Quer boleto?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Quer boleto?": {
+      "main": [
+        [
+          {
+            "node": "Inadimplente?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Inadimplente?": {
+      "main": [
+        [
+          {
+            "node": "Janelas",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Janelas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Janelas": {
+      "main": [
+        [
+          {
+            "node": "Tipo do boleto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tipo do boleto": {
+      "main": [
+        [
+          {
+            "node": "Listar boletos Placa",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Listar boletos CPF",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar boletos Placa": {
+      "main": [
+        [
+          {
+            "node": "Escolher boleto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Listar boletos CPF": {
+      "main": [
+        [
+          {
+            "node": "Escolher boleto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Escolher boleto": {
+      "main": [
+        [
+          {
+            "node": "Tem boleto?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem boleto?": {
+      "main": [
+        [
+          {
+            "node": "Baixar boleto",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baixar boleto": {
+      "main": [
+        [
+          {
+            "node": "Conferir Arquivo",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Dados do Erro",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conferir Arquivo": {
+      "main": [
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dados do Erro": {
+      "main": [
+        [
+          {
+            "node": "Montar saída",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "versionId": "886819b8-7d33-48f1-865e-19369790e41b",
+  "meta": {
+    "instanceId": "77cbf4618c089ebf3ba88ebae21c99afafbe4686d33297485ff575c4769fd3eb"
+  },
+  "nodeGroups": [
+    {
+      "id": "9a4a2556-1c80-4402-8f71-4dff527bea68",
+      "name": "6. Saída padronizada",
+      "nodeIds": [
+        "c976a2ca-126d-4117-8881-3ce232fbd36a"
+      ],
+      "description": "Um único nó monta o contrato de resposta para o fluxo 11 (antes eram 8 cópias do mesmo código)."
+    }
+  ],
+  "id": "b0HaeHT6xNTyOSWl",
+  "tags": []
+}

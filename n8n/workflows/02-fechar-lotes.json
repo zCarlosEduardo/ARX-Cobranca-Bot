@@ -1,0 +1,214 @@
+{
+  "name": "02 - Fechar lotes",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "seconds",
+              "secondsInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "bc2124f4-681c-44a6-8f58-aff8b7d7f34b",
+      "name": "A cada 5 segundos",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        176,
+        -336
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT COALESCE(array_agg(b.b), ARRAY[]::bigint[]) AS batch_ids, count(*)::int AS closed\nFROM close_batches(make_interval(secs => $1::int), $2::int) AS b(b);",
+        "options": {
+          "queryReplacement": "={{ [Number($env.BATCH_WINDOW_SECONDS || 15), 200] }}"
+        }
+      },
+      "id": "d7138526-5b0e-4532-9c9e-7079c65fb84a",
+      "name": "Fechar lotes (janela sem nova mensagem)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        400,
+        -336
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH b AS (\n  SELECT b.id, b.company_id, b.group_id, b.participant_id, b.mode, g.group_jid,\n         (SELECT m.wa_message_id FROM messages m WHERE m.company_id = b.company_id AND m.batch_id = b.id\n           ORDER BY m.message_timestamp DESC, m.id DESC LIMIT 1) AS quote,\n         (now() AT TIME ZONE 'America/Sao_Paulo') AS local_now\n  FROM batches b JOIN wa_groups g ON g.company_id = b.company_id AND g.id = b.group_id\n  WHERE b.id = ANY($1::bigint[])),\nd AS (\n  SELECT b.*,\n    COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = b.company_id AND cc.key = 'notice_text_first'),\n             'Já estou verificando sua solicitação.') AS t1,\n    COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = b.company_id AND cc.key = 'notice_text_next'),\n             'Recebi, já estou verificando.') AS t2,\n    COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = b.company_id AND cc.key = 'notice_interval_min'), 2) AS mins,\n    COALESCE((SELECT lower(cc.value #>> '{}') <> 'false' FROM company_config cc WHERE cc.company_id = b.company_id AND cc.key = 'notice_enabled'), true) AS enabled,\n    u.last_at, u.today\n  FROM b LEFT JOIN LATERAL (\n    SELECT max(o.created_at) AS last_at,\n           COALESCE(bool_or((o.created_at AT TIME ZONE 'America/Sao_Paulo')::date = b.local_now::date), false) AS today\n    FROM outbox o JOIN batches ob ON ob.company_id = o.company_id AND ob.id = o.batch_id\n    WHERE o.company_id = b.company_id AND o.type = 'reception_notice' AND o.state <> 'discarded'\n      AND ob.group_id = b.group_id AND ob.participant_id = b.participant_id AND o.batch_id <> b.id) u ON true),\nk AS (\n  SELECT d.*, CASE WHEN NOT d.today THEN 'first_of_day'\n                   WHEN d.last_at > now() - make_interval(mins => d.mins) THEN 'suppressed'\n                   ELSE 'next' END AS kind\n  FROM d)\nSELECT k.id AS batch_id, k.kind,\n       CASE WHEN k.kind = 'suppressed' OR NOT k.enabled THEN NULL\n            ELSE enqueue_outbox(k.company_id, k.group_jid, 'reception_notice',\n                 CASE WHEN k.kind = 'first_of_day'\n                      THEN (CASE WHEN extract(hour FROM k.local_now) < 12 THEN 'Bom dia' WHEN extract(hour FROM k.local_now) < 18 THEN 'Boa tarde' ELSE 'Boa noite' END) || '! ' || k.t1\n                      ELSE k.t2 END,\n                 'batch:' || k.id || ':notice', k.mode, k.group_id, NULL, k.id, k.quote) END AS outbox_id\nFROM k;",
+        "options": {
+          "queryReplacement": "={{ [$json.batch_ids] }}"
+        }
+      },
+      "id": "d5cbd411-8ac5-44c1-a79d-cb9ccc69b7d7",
+      "name": "Avisar recebimento (outbox)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        624,
+        -336
+      ],
+      "alwaysOutputData": true,
+      "executeOnce": true,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT id AS batch_id FROM reserve_batches($1::int);",
+        "options": {
+          "queryReplacement": "={{ [Number($env.BATCH_RESERVE_QTY || 10)] }}"
+        }
+      },
+      "id": "b4784766-3c27-4bde-b04f-302de9246bc1",
+      "name": "Reservar lotes pendentes",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        912,
+        -208
+      ],
+      "executeOnce": true,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "6hOucABpjnL5GRCZ",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/6hOucABpjnL5GRCZ",
+          "cachedResultName": "03 - Processar lote (IA)"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "batch_id": "={{ $json.batch_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "batch_id",
+              "displayName": "batch_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "mode": "each",
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "6058425b-6f26-47fc-bfca-eb776b35fe07",
+      "name": "Processar lote (fluxo 03)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1136,
+        -208
+      ]
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "A cada 5 segundos": {
+      "main": [
+        [
+          {
+            "node": "Fechar lotes (janela sem nova mensagem)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fechar lotes (janela sem nova mensagem)": {
+      "main": [
+        [
+          {
+            "node": "Avisar recebimento (outbox)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Avisar recebimento (outbox)": {
+      "main": [
+        [
+          {
+            "node": "Reservar lotes pendentes",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reservar lotes pendentes": {
+      "main": [
+        [
+          {
+            "node": "Processar lote (fluxo 03)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "versionId": "69ff64b5-261f-437a-8fcd-45d43b47ac02",
+  "meta": {
+    "instanceId": "77cbf4618c089ebf3ba88ebae21c99afafbe4686d33297485ff575c4769fd3eb"
+  },
+  "nodeGroups": [
+    {
+      "id": "691ccd82-9cbb-497c-a952-20b1549d181e",
+      "name": "Distribuir",
+      "nodeIds": [
+        "b4784766-3c27-4bde-b04f-302de9246bc1",
+        "6058425b-6f26-47fc-bfca-eb776b35fe07"
+      ],
+      "description": "reserve_batches() usa SKIP LOCKED: vários workers nunca pegam o mesmo lote. Cada lote roda numa execução própria do 03."
+    }
+  ],
+  "id": "zfqjRNgobkPOqutt",
+  "tags": []
+}

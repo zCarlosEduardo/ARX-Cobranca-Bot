@@ -1,0 +1,1792 @@
+{
+  "id": "w4p5PhrMAZmgNoMa",
+  "name": "11 - Responder consulta",
+  "description": null,
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "b0HaeHT6xNTyOSWl",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/b0HaeHT6xNTyOSWl",
+          "cachedResultName": "06 - Consultar associado (SGA)"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intent": "={{ $json.intent }}",
+            "lookup_type": "={{ $json.consulta.type }}",
+            "lookup_value": "={{ $json.consulta.value }}",
+            "company_id": "={{ $json.company_id }}",
+            "informed_name": "={{ $json.consulta.informed_name ?? '' }}",
+            "requester": "={{ $json.consulta.requester ?? '' }}",
+            "origin_group": "={{ $json.grupo_nome }}",
+            "goal": "={{ $json.consulta.goal ?? '' }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "intent",
+              "displayName": "intent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "lookup_type",
+              "displayName": "lookup_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "lookup_value",
+              "displayName": "lookup_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "company_id",
+              "displayName": "company_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "informed_name",
+              "displayName": "informed_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "requester",
+              "displayName": "requester",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "origin_group",
+              "displayName": "origin_group",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "goal",
+              "displayName": "goal",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "d329538c-60fb-47a2-9275-fbe36fb08a2a",
+      "name": "Chamar ",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        9024,
+        1712
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "ticket_id",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "8edaa12a-851f-432f-b5a8-92691db279f1",
+      "name": "Chamado pelo 03",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        8576,
+        1808
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 1
+            }
+          ]
+        }
+      },
+      "id": "5b38deb8-db53-4abe-aeec-8f0d84250118",
+      "name": "A cada 1 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.4,
+      "position": [
+        8352,
+        1616
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH pega AS (\n  SELECT t.id FROM tickets t\n  WHERE (t.state = 'awaiting_sga' AND t.next_attempt_at <= now())\n     OR (t.state = 'querying' AND t.updated_at < now() - interval '10 minutes')\n     OR (t.state = 'awaiting_inspection' AND EXISTS (SELECT 1 FROM inspections i\n           WHERE i.company_id = t.company_id AND i.ticket_id = t.id AND i.status = 'approved'))\n  ORDER BY t.id LIMIT 10 FOR UPDATE OF t SKIP LOCKED)\nUPDATE tickets t SET updated_at = now(),\n  state = CASE WHEN t.state = 'awaiting_inspection' THEN 'awaiting_sga' ELSE t.state END,\n  attempts = CASE WHEN t.state = 'awaiting_inspection' THEN 0 ELSE t.attempts END,\n  first_attempt_at = CASE WHEN t.state = 'awaiting_inspection' THEN now() ELSE t.first_attempt_at END,\n  next_attempt_at = CASE WHEN t.state = 'awaiting_inspection' THEN now() ELSE t.next_attempt_at END,\n  sga_lookup = CASE WHEN t.state = 'awaiting_inspection'\n                    THEN COALESCE(t.sga_lookup, '{}'::jsonb) || jsonb_build_object('goal', 'after_inspection') ELSE t.sga_lookup END\nFROM pega WHERE t.id = pega.id RETURNING t.id AS ticket_id;",
+        "options": {}
+      },
+      "id": "59aa2557-fff7-4137-97d1-79e692dada3e",
+      "name": "Pegar presos",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        8576,
+        1616
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT t.id AS ticket_id, t.company_id, t.group_id, t.batch_id, t.intent, t.state, t.attempts, t.first_attempt_at,\n  t.sga_lookup AS consulta, og.group_jid AS jid_origem, c.instance AS instancia, COALESCE(og.name, og.id::text) AS grupo_nome,\n  COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url,\n  b.mode AS modo,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_terceirizada,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_terceirizada_id,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_alerta,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_alerta_id\nFROM tickets t JOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id\nJOIN companies c ON c.id = t.company_id JOIN batches b ON b.company_id = t.company_id AND b.id = t.batch_id\nWHERE t.id = $1::bigint AND t.state IN ('querying', 'awaiting_sga') AND t.sga_lookup->>'value' IS NOT NULL;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id] }}"
+        }
+      },
+      "id": "22c4b203-1e5d-4714-b236-1bac48db4b03",
+      "name": "Carregar ticket",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        8800,
+        1712
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const ts = $('Carregar ticket').all();\nconst VALIDAS = ['enviar_boleto','informar_situacao','informar_sem_boleto','pedir_dados','encaminhar_terceirizada','humano','aguardar_sga','pedir_confirmacao','solicitar_revistoria'];\nreturn $input.all().map((it, i) => {\n  const t = ts[i].json;\n  const p = (it.json && !it.json.error) ? it.json : {};\n  let acao = VALIDAS.includes(p.acao) ? p.acao : 'aguardar_sga';\n  if (acao === 'enviar_boleto' && !(p.boleto && p.boleto.link)) acao = 'aguardar_sga';\n  return { json: { ...t, acao, pacote: p }, pairedItem: { item: i } };\n});"
+      },
+      "id": "5026dcb0-91ff-4e52-ab53-c89abb341145",
+      "name": "Reunir resultado",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9248,
+        1712
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "9d0a3eb3-4a47-4fb4-aae0-8341feff0921",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "enviar_boleto",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "enviar_boleto"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "4796b433-b7e0-4e7e-9de5-7c4561933fda",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "informar_situacao",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "07468cef-5c39-439b-90d1-a4e4a1d1e523",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "informar_sem_boleto",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  },
+                  {
+                    "id": "b34b3494-bd84-4d5b-8ba6-6a484a626ff7",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "pedir_dados",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "texto"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "a0cb87ce-6078-46d4-9709-17797350286e",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "encaminhar_terceirizada",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "terceirizada"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "5d3cd1b4-1e0b-4a5c-b8cc-3468ceac4e11",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "humano",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "humano"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "a780a55e-e96c-4686-b913-4afb0376a369",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "pedir_confirmacao",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "confirmacao"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "98323d87-f0bb-56c6-91ad-001da2f5e1c0",
+                    "leftValue": "={{ $json.acao }}",
+                    "rightValue": "solicitar_revistoria",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "or"
+              },
+              "renameOutput": true,
+              "outputKey": "revistoria"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "aguardar_sga"
+        }
+      },
+      "id": "bbee7026-3931-47ba-8d5f-af2c075207a8",
+      "name": "Qual resultado?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        9472,
+        2128
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const hora = Number(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false })) % 24;\nconst cump = hora < 12 ? 'Bom dia' : (hora < 18 ? 'Boa tarde' : 'Boa noite');\nconst out = [];\nconst its = $input.all();\nfor (let i = 0; i < its.length; i++) {\n  const c = its[i].json, p = c.pacote || {}, b = p.boleto || {};\n  const [a, m, d] = String(b.vencimento || '').split('-');\n  const venc = d ? d + '/' + m + '/' + a : String(b.vencimento || '');\n  let v = b.valor;\n  if (typeof v !== 'number') { v = String(v ?? ''); v = v.includes(',') ? Number(v.replace(/\\./g, '').replace(',', '.')) : Number(v); }\n  const valor = isNaN(v) ? String(b.valor) : v.toFixed(2).replace('.', ',');\n  const nome = p.associado && p.associado.nome ? p.associado.nome : null;\n  const saud = c.consulta && c.consulta.greeting_together ? cump : null;\n  const inicio = [saud, nome].filter(Boolean).join(', ');\n  let caption = (inicio ? inicio + ', segue' : 'Segue') + ' o boleto com vencimento em ' + venc + ', no valor de R$ ' + valor + '.';\n  if (p.outros_abertos > 0) caption += ' Há mais ' + p.outros_abertos + ' boleto(s) em aberto. Informe se deseja o próximo.';\n  const media = { url: b.link, mimetype: 'application/pdf', filename: 'boleto_' + venc.replace(/\\//g, '-') + '.pdf' };\n  const cycle = Math.floor(new Date(c.first_attempt_at).getTime() / 1000);\n  out.push({ json: { ...c, caption, media, pix: b.pix || '', cycle }, pairedItem: { item: i } });\n}\nreturn out;"
+      },
+      "id": "166e6a3e-a097-407b-b451-2342a829b30e",
+      "name": "Montar boleto (PDF e Pix)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        9760,
+        1936
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT\n  enqueue_outbox(p_company := $1::bigint, p_destination_jid := $2::text, p_type := 'reply', p_text := $3::text,\n    p_key := 'ticket:' || $4::text || ':boleto:' || $11::text, p_mode := $5::text, p_group := $6::bigint, p_ticket := $4::bigint,\n    p_batch := $7::bigint, p_quote := NULLIF($8::text, ''), p_media := $9::jsonb) AS pdf_outbox_id,\n  CASE WHEN $10::text <> '' THEN enqueue_outbox(p_company := $1::bigint, p_destination_jid := $2::text, p_type := 'reply',\n    p_text := $10::text, p_key := 'ticket:' || $4::text || ':pix:' || $11::text, p_mode := $5::text, p_group := $6::bigint,\n    p_ticket := $4::bigint, p_batch := $7::bigint, p_send_at := now() + interval '2 seconds') END AS pix_outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.jid_origem, $json.caption, $json.ticket_id, $json.modo, $json.group_id, $json.batch_id, $json.consulta.quote_wa_id ?? '', JSON.stringify($json.media), $json.pix, $json.cycle] }}"
+        }
+      },
+      "id": "1ce1c6ec-170c-40e5-8b1c-3b14382a0b0e",
+      "name": "Enfileirar boleto e Pix",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        9984,
+        1936
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::bigint AS id, $2::text AS variant, $3::bigint AS company_id)\nUPDATE tickets t SET\n  state = CASE WHEN p.variant IN ('resposta','resposta_sem_boleto','encaminhado','ja_encaminhado','boleto') THEN 'replied'\n               WHEN p.variant IN ('pedir_dados','confirmar_1','confirmar_2') THEN 'awaiting_data' ELSE t.state END,\n  missing = CASE WHEN p.variant = 'pedir_dados' THEN 'placa ou CPF'\n                 WHEN p.variant IN ('confirmar_1','confirmar_2') THEN 'confirmacao' ELSE t.missing END,\n  sga_lookup = CASE WHEN p.variant = 'instabilidade' THEN t.sga_lookup ELSE t.sga_lookup END,\n  result = CASE WHEN p.variant IN ('resposta','boleto') THEN 'answered' WHEN p.variant = 'resposta_sem_boleto' THEN 'no_open_slip'\n                WHEN p.variant IN ('encaminhado','ja_encaminhado') THEN 'forwarded_outsourced' ELSE t.result END\nFROM p WHERE t.company_id = p.company_id AND t.id = p.id\nRETURNING t.id AS ticket_id, t.state;",
+        "options": {
+          "queryReplacement": "={{ [$('Montar boleto (PDF e Pix)').item.json.ticket_id, 'boleto', $('Montar boleto (PDF e Pix)').item.json.company_id] }}"
+        }
+      },
+      "id": "ba943fb0-3315-4aa6-8dd5-8065dd567b4d",
+      "name": "Concluir boleto",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        10208,
+        1936
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "const hora = Number(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false })) % 24;\nconst cump = hora < 12 ? 'Bom dia' : (hora < 18 ? 'Boa tarde' : 'Boa noite');\nconst MAPA = { informar_situacao: 'resposta', informar_sem_boleto: 'resposta_sem_boleto', pedir_dados: 'pedir_dados' };\nconst GUIA = {\n  resposta: 'Informe a situação do associado (associado.situacao). Se associado.nome vier preenchido, cite o nome; senão, não cite nome.',\n  resposta_sem_boleto: 'Informe que não há boleto em aberto para este associado. Cite o nome só se associado.nome vier preenchido.',\n  pedir_dados: 'Peça a placa ou o CPF do associado, em uma frase. Se status for nao_encontrado, diga que não localizou cadastro com o dado informado e peça para conferir a placa ou o CPF. Se for erro_entrada, diga que o dado parece incorreto.',\n  revistoria: 'Explique que, para liberar o boleto (ou a ativação, se objetivo for ativar), é necessária a revistoria do veículo. Peça de 3 a 4 fotos (frente, traseira e laterais) ou um vídeo 360° mostrando o código do dia, enviados em resposta a esta mensagem, e escreva o código do dia exatamente como está em dados.codigo_dia. Diga que, depois que a revistoria for aprovada, o pedido segue: se dados.terceirizada for verdadeiro, o boleto é solicitado à terceirizada, que dará o retorno; senão, o boleto é enviado por aqui. Não cite valores, datas, motivo do débito nem o nome do associado.',\n  encaminhado: 'Informe que a revistoria foi aprovada e que, como o débito é mais antigo, o pedido foi encaminhado à terceirizada, que dará retorno. Não diga valores nem datas.',\n  ativacao_automatica: 'Informe que o associado consta como inadimplente mas não tem nenhum boleto em aberto, então não precisa de revistoria nem de boleto: a situação passa automaticamente para ativo no dia seguinte. Cite o nome só se associado.nome vier preenchido.',\n  ja_encaminhado: 'Informe que o pedido deste associado já havia sido encaminhado à terceirizada e que o retorno virá por lá.',\n  ja_ativo: 'Informe que o associado já está ativo, então não há nada a ativar. Cite o nome só se associado.nome vier preenchido.',\n  humano: 'Diga com naturalidade que passou o pedido para a equipe responsável e que estão verificando, sem prometer prazo. Se dados.detalhe for boleto_expirado, diga que o prazo de emissão do boleto em aberto já venceu e por isso a equipe vai gerar um novo. Se dados.motivo for inativo (associado inativo), novo_contrato (pelo tempo em aberto exige novo contrato), sem_boleto (não localizou boleto em aberto), divergencia_nome (dados não conferem com o cadastro), erro_sga (sistema indisponível) ou erro_codigo_dia (não conseguiu o código do dia), explique isso em uma frase.',\n  humano_sga: 'Informe que o sistema segue com instabilidade e que o pedido foi encaminhado à equipe responsável.',\n  confirmar_1: 'Informe que os dados informados não conferem com o cadastro e peça para verificar a placa e o nome do associado. Não cite nenhum nome do cadastro nem diga a quem a placa pertence.',\n  confirmar_2: 'Informe que ainda não localizou correspondência e peça o dado indicado em pedir. Não cite nenhum nome do cadastro nem diga a quem a placa pertence.',\n  instabilidade: 'Informe que o sistema está com instabilidade no momento, que o pedido ficou na fila e será respondido assim que normalizar.'\n};\nconst system = 'Você é uma atendente de cobrança de uma associação de proteção veicular e responde, pelo WhatsApp, a um consultor interno que fez um pedido no grupo. Fale como uma colega atenciosa e experiente: natural, direta e educada, em português do Brasil, sem emoji, sem gírias e sem \"Oi\". Se souber o primeiro nome do consultor (dados.pessoa), pode chamá-lo pelo nome; retome o que ele pediu e escreva com suas palavras, variando a estrutura, sem frases prontas. Em até 3 frases e 350 caracteres. Nunca escreva CPF, placa, telefone, link ou valor em reais. Nunca cite o nome de quem consta no cadastro nem diga a quem pertence uma placa ou CPF. Nunca prometa prazo. Responda somente com o texto da mensagem.';\nconst out = [];\nconst its = $input.all();\nfor (let i = 0; i < its.length; i++) {\n  const c = its[i].json;\n  let variante = c.variante || MAPA[c.acao] || 'humano';\n  if (variante === 'resposta' && c.pacote && c.pacote.objetivo === 'ativar') variante = 'ja_ativo';\n  if (variante === 'resposta_sem_boleto' && c.pacote && c.pacote.motivo === 'inadimplente_sem_boleto_aberto') variante = 'ativacao_automatica';\n  if (variante === 'silencio') continue;\n  const p = c.pacote || {};\n  const dados = { pessoa: String((c.consulta && c.consulta.requester) || '').trim().split(/\\s+/)[0] || null, objetivo: p.objetivo || null, status: p.status || null, motivo: p.motivo || null,\n    codigo_dia: c.codigo_dia || null, terceirizada: p.terceirizada === true, detalhe: p.detalhe || null,\n    associado: p.associado ? { nome: p.associado.nome || null, situacao: p.associado.situacao || null } : null };\n  const saud = c.consulta && c.consulta.greeting_together ? 'Comece a mensagem com \"' + cump + '\".' : 'Não cumprimente.';\n  const user = 'Situação: ' + variante + '\\nOrientação: ' + GUIA[variante] + '\\n' + saud + '\\nDados: ' + JSON.stringify(dados) + (variante === 'confirmar_2' ? '\\nPedir: ' + (c.consulta && c.consulta.type === 'cpf' ? 'a placa do veículo' : 'o CPF do associado') : '');\n  const req = { model: 'gpt-6-luna', max_completion_tokens: 300, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };\n  out.push({ json: { ...c, variante, req }, pairedItem: { item: i } });\n}\nreturn out;\n"
+      },
+      "id": "107310ec-7007-4427-a588-89811a7c2215",
+      "name": "Preparar redação",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11888,
+        2496
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.req) }}",
+        "options": {}
+      },
+      "id": "06f326d7-91b9-417c-ad61-eac88e2a27d3",
+      "name": "Redigir",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        12112,
+        2496
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const { req, ...c } = $('Preparar redação').item.json;\nlet t = String($json.choices?.[0]?.message?.content || '').trim().replace(/^[\"“']+|[\"”']+$/g, '');\nconst invalido = !t || t.length > 400 || /https?:|www\\./i.test(t)\n  || /(?<!\\d)\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}(?!\\d)/.test(t) || /\\b[A-Za-z]{3}-?\\d[A-Za-z0-9]\\d{2}\\b/.test(t);\n// Textos deterministicos (sem IA): revistoria (com o codigo do dia) e motivos de encaminhamento ao humano.\nconst MOTIVO_TXT = {\n  inativo: 'Associado inativo. O pedido foi encaminhado ao atendimento, que dará o retorno.',\n  novo_contrato: 'Pelo tempo em aberto, este caso exige novo contrato. O pedido foi encaminhado ao atendimento, que dará o retorno.',\n  erro_codigo_dia: 'Não consegui obter o código do dia agora. O pedido foi encaminhado ao atendimento, que dará o retorno.',\n  erro_sga: 'O sistema do associado está indisponível no momento. O pedido foi encaminhado ao atendimento.',\n  sem_boleto: 'Não localizei boleto em aberto. O pedido foi encaminhado ao atendimento para conferência.',\n  divergencia_nome: 'Os dados informados não conferem com o cadastro. O pedido foi encaminhado ao atendimento para conferência.'\n};\nlet DET = null;\nif (c.variante === 'revistoria' && c.codigo_dia) {\n  const alvo = (c.pacote && c.pacote.objetivo === 'ativar') ? 'a ativação' : 'o boleto';\n  DET = 'Para liberar ' + alvo + ', é necessária a revistoria do veículo. Envie, em resposta a esta mensagem, de 3 a 4 fotos (frente, traseira e laterais) ou um vídeo 360° mostrando o código do dia: ' + c.codigo_dia + '.'\n    + (c.pacote && c.pacote.terceirizada ? ' O boleto será solicitado à terceirizada, que dará o retorno.' : '');\n} else if (c.variante === 'humano' && c.pacote && MOTIVO_TXT[c.pacote.motivo]) {\n  DET = MOTIVO_TXT[c.pacote.motivo];\n}\n\nconst FALLBACK = {\n  humano: 'Pedido encaminhado à equipe responsável.',\n  humano_sga: 'Pedido encaminhado à equipe responsável, pois o sistema segue com instabilidade.',\n  instabilidade: 'Sistema com instabilidade no momento. O pedido está na fila e será respondido assim que normalizar.'\n};\nlet ok = !invalido;\n// a IA escreve; o texto pronto so entra se a IA falhou ou, na revistoria, esqueceu o codigo do dia\nif (DET && (invalido || (c.variante === 'revistoria' && !String(t).includes(String(c.codigo_dia))))) { t = DET; ok = true; }\nif (invalido && FALLBACK[c.variante]) { t = FALLBACK[c.variante]; ok = true; }\nconst cycle = Math.floor(new Date(c.first_attempt_at).getTime() / 1000);\nreturn { json: { ...c, texto: t, texto_ok: ok, cycle } };\n"
+      },
+      "id": "a45531bc-177f-488d-97a4-acdcc5fc9f5e",
+      "name": "Extrair texto",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        12336,
+        2496
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b48b6dfa-8275-5786-a505-cf89ec0255b9",
+              "leftValue": "={{ $json.texto_ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "69326b07-b83f-4821-84cc-fedc47824b47",
+      "name": "Texto ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        12560,
+        2496
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := $3::text, p_text := $4::text, p_key := $5::text,\n  p_mode := $6::text, p_group := $7::bigint, p_ticket := NULLIF($8::text, '')::bigint, p_batch := NULLIF($9::text, '')::bigint,\n  p_quote := NULLIF($10::text, '')) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.jid_origem, 'reply', $json.texto, 'ticket:' + $json.ticket_id + ':' + $json.variante + ':' + $json.cycle, $json.modo, $json.group_id, $json.ticket_id, $json.batch_id, $json.consulta?.quote_wa_id ?? ''] }}"
+        }
+      },
+      "id": "1657e246-6a8c-4c90-8d01-d858766d7079",
+      "name": "Enfileirar texto ao consultor",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        12784,
+        2400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::bigint AS id, $2::text AS variant, $3::bigint AS company_id)\nUPDATE tickets t SET\n  state = CASE WHEN p.variant IN ('resposta','resposta_sem_boleto','encaminhado','ja_encaminhado','boleto') THEN 'replied'\n               WHEN p.variant IN ('pedir_dados','confirmar_1','confirmar_2') THEN 'awaiting_data' ELSE t.state END,\n  missing = CASE WHEN p.variant = 'pedir_dados' THEN 'placa ou CPF'\n                 WHEN p.variant IN ('confirmar_1','confirmar_2') THEN 'confirmacao' ELSE t.missing END,\n  sga_lookup = CASE WHEN p.variant = 'instabilidade' THEN t.sga_lookup ELSE t.sga_lookup END,\n  result = CASE WHEN p.variant IN ('resposta','boleto') THEN 'answered' WHEN p.variant = 'resposta_sem_boleto' THEN 'no_open_slip'\n                WHEN p.variant IN ('encaminhado','ja_encaminhado') THEN 'forwarded_outsourced' ELSE t.result END\nFROM p WHERE t.company_id = p.company_id AND t.id = p.id\nRETURNING t.id AS ticket_id, t.state;",
+        "options": {
+          "queryReplacement": "={{ [$('Extrair texto').item.json.ticket_id, $('Extrair texto').item.json.variante, $('Extrair texto').item.json.company_id] }}"
+        }
+      },
+      "id": "92b568f9-9281-4ba4-b223-a2f1b9cb3ae0",
+      "name": "Concluir texto",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        13008,
+        2400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Extrair texto').item.json;\nconst { req, ...resto } = c;\nreturn { json: { ...resto, pacote: { ...(c.pacote || {}), motivo: 'resposta_invalida' } } };"
+      },
+      "id": "92702a72-3c75-4c0d-86c3-6c30c185bbb6",
+      "name": "Humano: texto inválido",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        12784,
+        2592
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT EXISTS (SELECT 1 FROM outbox WHERE company_id = $1::bigint AND type = 'outsourced_notice'\n  AND key LIKE 'outsourced:' || $1::text || ':' || $2::text || ':%' AND state <> 'discarded'\n  AND created_at > now() - interval '24 hours') AS ja_avisado;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, String($json.pacote?.aviso_grupo?.codigo_associado ?? '')] }}"
+        }
+      },
+      "id": "e07b7424-eb7b-4282-bffc-63aaa32406fa",
+      "name": "Trava 24h (já avisou este associado?)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        9856,
+        1984
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "0aceba50-3f59-52aa-a035-f0025d77a525",
+              "leftValue": "={{ $json.ja_avisado }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "bf363b57-cc51-47ca-86f1-7f6e262440c5",
+      "name": "Já avisado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10224,
+        1984
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Qual resultado?').item.json;\nreturn { json: { ...c, variante: 'ja_encaminhado' } };"
+      },
+      "id": "f8e9a2f8-a199-40a3-8366-50bb71aa3eec",
+      "name": "Contexto: já encaminhado",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10448,
+        1888
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "d51e4660-322d-531f-9610-ccdfe5003010",
+              "leftValue": "={{ $('Qual resultado?').item.json.jid_terceirizada ?? '' }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "857395a3-dad8-4edb-9254-4f653e4f5450",
+      "name": "Tem grupo da terceirizada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10448,
+        2080
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Qual resultado?').item.json;\nconst g = (c.pacote && c.pacote.aviso_grupo) || {};\nconst hora = Number(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false })) % 24;\nconst cump = hora < 12 ? 'Bom dia' : (hora < 18 ? 'Boa tarde' : 'Boa noite');\nconst linhas = [cump + ', equipe responsável!', '',\n  'Solicitação de boleto de associado inadimplente',\n  'Consultor: ' + (g.solicitante || (c.consulta && c.consulta.requester) || '-'),\n  'Grupo de origem: ' + (g.origem || c.grupo_nome || '-'),\n  'Associado: ' + (g.associado || '-'),\n  g.placa ? 'Placa: ' + g.placa : null,\n  g.codigo_associado ? 'Código do associado: ' + g.codigo_associado : null,\n  'Situação: ' + (g.situacao || 'INADIMPLENTE'),\n  'A revistoria do veículo foi aprovada.',\n  '', 'Poderiam entrar em contato com o consultor para dar uma devolutiva? Obrigado!'].filter(x => x !== null);\nreturn { json: { ...c, texto_grupo: linhas.join('\\n'), codigo_associado: String(g.codigo_associado ?? '') } };"
+      },
+      "id": "8d4d15a9-72f0-4746-a8ea-4dc7faeabf8a",
+      "name": "Montar aviso à terceirizada",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10672,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := $3::text, p_text := $4::text, p_key := $5::text,\n  p_mode := $6::text, p_group := $7::bigint, p_ticket := NULLIF($8::text, '')::bigint, p_batch := NULLIF($9::text, '')::bigint,\n  p_quote := NULLIF($10::text, '')) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.jid_terceirizada, 'outsourced_notice', $json.texto_grupo, 'outsourced:' + $json.company_id + ':' + $json.codigo_associado + ':' + $json.ticket_id, $json.modo, $json.grupo_terceirizada_id, $json.ticket_id, $json.batch_id, $json.consulta?.quote_wa_id ?? ''] }}"
+        }
+      },
+      "id": "45cdea35-2229-4192-8819-971de3830b4d",
+      "name": "Enfileirar aviso à terceirizada",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        10896,
+        2016
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a9228f89-8efc-53ca-8ba3-e28c0f3c518f",
+              "leftValue": "={{ $json.outbox_id ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "55b325fa-8c34-4c44-bc80-cacd35f62ee3",
+      "name": "Aviso enfileirado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        11120,
+        2016
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Qual resultado?').item.json;\nreturn { json: { ...c, variante: 'encaminhado' } };"
+      },
+      "id": "8a876a4b-60a0-49c3-9110-813c11703194",
+      "name": "Contexto: encaminhado",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11344,
+        1968
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Qual resultado?').item.json;\nreturn { json: { ...c, pacote: { ...(c.pacote || {}), motivo: 'falha_aviso_terceirizada' } } };"
+      },
+      "id": "29602830-36b5-41e4-b01f-3e359ed400bd",
+      "name": "Humano: falha no aviso",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11344,
+        2176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n  UPDATE tickets t SET state = 'awaiting_human', human_reason = COALESCE(NULLIF($3::text, ''), 'consulta_humano'),\n         sga_lookup = COALESCE(t.sga_lookup, '{}'::jsonb)\n  WHERE t.company_id = $2::bigint AND t.id = $1::bigint RETURNING t.id)\nSELECT t.id AS ticket_id, t.company_id, t.group_id, t.batch_id, t.intent, t.state, t.attempts, t.first_attempt_at,\n  t.sga_lookup AS consulta, og.group_jid AS jid_origem, c.instance AS instancia, COALESCE(og.name, og.id::text) AS grupo_nome,\n  COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url,\n  b.mode AS modo,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_terceirizada,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_terceirizada_id,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_alerta,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_alerta_id, (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'attendance' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_atendimento,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'attendance' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_atendimento_id,\n  $4::jsonb AS pacote, 'humano'::text AS variante\nFROM tickets t JOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id\nJOIN companies c ON c.id = t.company_id JOIN batches b ON b.company_id = t.company_id AND b.id = t.batch_id\nWHERE t.id = $1::bigint AND t.company_id = $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.company_id, $json.pacote?.motivo ?? '', JSON.stringify($json.pacote ?? {})] }}"
+        }
+      },
+      "id": "45ee78bd-f387-40d6-adab-928e7660c696",
+      "name": "Gravar humano",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        11616,
+        2208
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n  UPDATE tickets t SET attempts = t.attempts + 1,\n    state = CASE WHEN (t.attempts + 1 >= 3 OR now() - t.first_attempt_at >= interval '60 minutes') THEN 'awaiting_human' ELSE 'awaiting_sga' END,\n    human_reason = CASE WHEN (t.attempts + 1 >= 3 OR now() - t.first_attempt_at >= interval '60 minutes') THEN 'erro_sga' ELSE t.human_reason END,\n    next_attempt_at = CASE WHEN (t.attempts + 1 >= 3 OR now() - t.first_attempt_at >= interval '60 minutes') THEN NULL\n                           WHEN t.attempts + 1 = 1 THEN t.first_attempt_at + interval '10 minutes'\n                           ELSE t.first_attempt_at + interval '30 minutes' END,\n    sga_lookup = CASE WHEN (t.attempts + 1 >= 3 OR now() - t.first_attempt_at >= interval '60 minutes') THEN t.sga_lookup ELSE t.sga_lookup END\n  WHERE t.company_id = $2::bigint AND t.id = $1::bigint\n  RETURNING t.id, t.state, t.attempts)\nSELECT t.id AS ticket_id, t.company_id, t.group_id, t.batch_id, t.intent, t.state, t.attempts, t.first_attempt_at,\n  t.sga_lookup AS consulta, og.group_jid AS jid_origem, c.instance AS instancia, COALESCE(og.name, og.id::text) AS grupo_nome,\n  COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url,\n  b.mode AS modo,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_terceirizada,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_terceirizada_id,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_alerta,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_alerta_id, $3::jsonb AS pacote,\n  (SELECT CASE WHEN u.state = 'awaiting_human' THEN 'humano_sga' WHEN u.attempts = 1 THEN 'instabilidade' ELSE 'silencio' END FROM u) AS variante\nFROM tickets t JOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id\nJOIN companies c ON c.id = t.company_id JOIN batches b ON b.company_id = t.company_id AND b.id = t.batch_id\nWHERE t.id = $1::bigint AND t.company_id = $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.company_id, JSON.stringify($json.pacote ?? {})] }}"
+        }
+      },
+      "id": "2b710a51-5161-4b59-862d-6a42dbd7fd28",
+      "name": "Gravar fila",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        9856,
+        2208
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH cur AS (SELECT t.id, COALESCE((t.sga_lookup->>'divergences')::int, 0) + 1 AS n FROM tickets t WHERE t.company_id = $2::bigint AND t.id = $1::bigint),\nu AS (\n  UPDATE tickets t SET\n    sga_lookup = jsonb_set(COALESCE(t.sga_lookup, '{}'::jsonb), '{divergences}', to_jsonb(cur.n)),\n    state = CASE WHEN cur.n >= 3 THEN 'awaiting_human' ELSE t.state END,\n    human_reason = CASE WHEN cur.n >= 3 THEN 'divergencia_nome' ELSE t.human_reason END\n  FROM cur WHERE t.company_id = $2::bigint AND t.id = cur.id RETURNING t.id, cur.n)\nSELECT t.id AS ticket_id, t.company_id, t.group_id, t.batch_id, t.intent, t.state, t.attempts, t.first_attempt_at,\n  t.sga_lookup AS consulta, og.group_jid AS jid_origem, c.instance AS instancia, COALESCE(og.name, og.id::text) AS grupo_nome,\n  COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url,\n  b.mode AS modo,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_terceirizada,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_terceirizada_id,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_alerta,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_alerta_id, $3::jsonb AS pacote,\n  (SELECT CASE WHEN u.n >= 3 THEN 'humano' WHEN u.n = 1 THEN 'confirmar_1' ELSE 'confirmar_2' END FROM u) AS variante\nFROM tickets t JOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id\nJOIN companies c ON c.id = t.company_id JOIN batches b ON b.company_id = t.company_id AND b.id = t.batch_id\nWHERE t.id = $1::bigint AND t.company_id = $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.company_id, JSON.stringify($json.pacote ?? {})] }}"
+        }
+      },
+      "id": "1078acb1-3119-4222-a3e3-01619e3231c8",
+      "name": "Gravar confirmação",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        9856,
+        2400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "812cf165-8d09-5735-8a46-4c0a0b7f19fe",
+              "leftValue": "={{ $json.pacote?.aviso_interno === true && $json.variante !== 'silencio' && !!$json.jid_alerta }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "dd0443ee-b2bd-4e45-97c7-3296bf5436c1",
+      "name": "Alerta técnico?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        11984,
+        2064
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := $3::text, p_text := $4::text, p_key := $5::text,\n  p_mode := $6::text, p_group := $7::bigint, p_ticket := NULLIF($8::text, '')::bigint, p_batch := NULLIF($9::text, '')::bigint,\n  p_quote := NULLIF($10::text, '')) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.jid_alerta, 'alert', 'Alerta técnico (consulta de boleto): ' + ($json.pacote?.status || 'erro') + ' / ' + ($json.pacote?.motivo || 'sem motivo') + '. Ticket ' + $json.ticket_id + ', empresa ' + $json.company_id + '.', 'alert:ticket:' + $json.ticket_id + ':' + $json.attempts, 'active', $json.grupo_alerta_id, '', '', ''] }}"
+        }
+      },
+      "id": "6ae425b1-3a5a-44d5-888b-08599a4f615d",
+      "name": "Enfileirar alerta técnico",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        12368,
+        2064
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH u AS (\n  UPDATE tickets t SET state = 'awaiting_inspection', sga_lookup = COALESCE(t.sga_lookup, '{}'::jsonb)\n  WHERE t.company_id = $2::bigint AND t.id = $1::bigint AND t.state IN ('querying', 'awaiting_sga') RETURNING t.id)\nSELECT t.id AS ticket_id, t.company_id, t.group_id, t.batch_id, t.intent, t.state, t.attempts, t.first_attempt_at,\n  t.sga_lookup AS consulta, og.group_jid AS jid_origem, c.instance AS instancia, COALESCE(og.name, og.id::text) AS grupo_nome,\n  COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url,\n  b.mode AS modo,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_terceirizada,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'outsourced' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_terceirizada_id,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_alerta,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'alert' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_alerta_id, (SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'daily_code_url') AS daily_code_url, $3::jsonb AS pacote, 'revistoria'::text AS variante\nFROM tickets t JOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id\nJOIN companies c ON c.id = t.company_id JOIN batches b ON b.company_id = t.company_id AND b.id = t.batch_id\nWHERE t.id = $1::bigint AND t.company_id = $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$json.ticket_id, $json.company_id, JSON.stringify($json.pacote ?? {})] }}"
+        }
+      },
+      "id": "90791c0e-19d6-4cc4-a2ce-4bb4127441e7",
+      "name": "Gravar revistoria",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        9856,
+        2592
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Ticket vai a awaiting_inspection (so se ainda estava em querying/awaiting_sga: idempotente). Nao grava placa nem valores."
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.daily_code_url || 'https://codigododia.arxadm.com.br/' }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "01bf624c-9ef2-4554-85ec-21276829700b",
+      "name": "Ler código do dia",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        10224,
+        2576
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "// Le o \"codigo do dia\" do site (HTML simples). Nunca pedir foto com codigo errado: sem data de hoje => erro.\nconst c = $('Gravar revistoria').item.json;\nconst r = $json;\nconst html = String(r.body || r.data || '');\nconst falha = (e) => ({ json: { ...c, codigo_ok: false, codigo_erro: e } });\nif (!html || (r.statusCode && r.statusCode >= 400)) return falha('http_' + (r.statusCode || 'sem_resposta'));\nconst m = html.match(/aria-label=\"C[óo]digo do dia:\\s*([^\"]+)\"/i);\nconst codigo = m ? m[1].trim() : '';\nif (!/^[A-Za-z0-9\\-]{1,12}$/.test(codigo)) return falha('codigo_nao_encontrado');\n// data exibida no site (dd/mm/aaaa) precisa ser a de hoje, no fuso de Sao Paulo\nconst parts = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date());\nconst bloco = (html.match(/date-badge[^>]*>([\\s\\S]{0,200}?)<\\//i) || [])[1] || html;\nconst dt = (bloco.match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})/) || html.match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})/) || []);\nif (!dt[0]) return falha('data_nao_encontrada');\nif (dt[0] !== parts) return falha('data_diferente_de_hoje');\nreturn { json: { ...c, codigo_ok: true, codigo_dia: codigo } };\n"
+      },
+      "id": "35f61559-0c44-4701-ba12-da458cbebb34",
+      "name": "Extrair código do dia",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10448,
+        2576
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b2c0bbb4-ce48-4cd4-afd4-51bbadaa87c0",
+              "leftValue": "={{ $json.codigo_ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6b81a247-62ff-4f2a-a05a-180e4798a86f",
+      "name": "Código ok?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10672,
+        2576
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Gravar revistoria').item.json;\nreturn { json: { ...c, pacote: { ...(c.pacote || {}), status: 'humano', acao: 'humano', motivo: 'erro_codigo_dia', detalhe: $json.codigo_erro || null } } };"
+      },
+      "id": "b657cd45-fb6a-4b79-85fe-96ee0f4b864c",
+      "name": "Humano: erro código do dia",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        10896,
+        2672
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "6fd42172-c4f0-4603-94d7-68e5d9214e5e",
+              "leftValue": "={{ !!$json.pacote?.aviso_grupo && !!$json.jid_terceirizada }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "c36ed62a-d438-45e2-bf38-a3d6f3cd3d59",
+      "name": "Precisa terceirizada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        10896,
+        2480
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $json;\nconst g = (c.pacote && c.pacote.aviso_grupo) || {};\nconst hora = Number(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false })) % 24;\nconst cump = hora < 12 ? 'Bom dia' : (hora < 18 ? 'Boa tarde' : 'Boa noite');\nconst linhas = [cump + ', equipe responsável!', '',\n  'Solicitação de boleto de associado inadimplente (' + (g.dias_atraso != null ? g.dias_atraso + ' dias de atraso' : 'atraso acima do limite') + ')',\n  'Consultor: ' + (g.solicitante || (c.consulta && c.consulta.requester) || '-'),\n  'Grupo de origem: ' + (g.origem || c.grupo_nome || '-'),\n  'Associado: ' + (g.associado || '-'),\n  g.placa ? 'Placa: ' + g.placa : null,\n  g.codigo_associado ? 'Código do associado: ' + g.codigo_associado : null,\n  'Situação: ' + (g.situacao || 'INADIMPLENTE'),\n  'A revistoria do veículo já foi solicitada ao consultor.',\n  '', 'Poderiam entrar em contato com o consultor para dar uma devolutiva? Obrigado!'].filter(x => x !== null);\nreturn { json: { ...c, texto_grupo: linhas.join('\\n'), codigo_associado: String(g.codigo_associado ?? '') } };\n"
+      },
+      "id": "053da050-fc4e-44cc-9361-aa38a22e0a60",
+      "name": "Montar aviso à terceirizada (revistoria)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11120,
+        2400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := $3::text, p_text := $4::text, p_key := $5::text,\n  p_mode := $6::text, p_group := $7::bigint, p_ticket := NULLIF($8::text, '')::bigint, p_batch := NULLIF($9::text, '')::bigint,\n  p_quote := NULLIF($10::text, '')) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.jid_terceirizada, 'outsourced_notice', $json.texto_grupo, 'outsourced:' + $json.company_id + ':' + $json.codigo_associado + ':' + $json.ticket_id, $json.modo, $json.grupo_terceirizada_id, $json.ticket_id, $json.batch_id, $json.consulta?.quote_wa_id ?? ''] }}"
+        }
+      },
+      "id": "93b40173-d3db-4776-a8e2-ec608106fd14",
+      "name": "Enfileirar aviso à terceirizada (revistoria)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        11344,
+        2400
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $('Extrair código do dia').item.json;\nreturn { json: { ...c, variante: 'revistoria' } };"
+      },
+      "id": "2f855083-bd1e-4700-9bf3-c95b05ca8bc5",
+      "name": "Contexto: revistoria",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        11568,
+        2480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT log_ticket_event($1::bigint, $2::bigint, 'sga_lookup', $3::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.ticket_id, JSON.stringify({ acao: $json.acao, motivo: $json.pacote?.motivo ?? null, status: $json.pacote?.status ?? null, dias_atraso: $json.pacote?.dias_atraso ?? null, diag: $json.pacote?.diag ?? null })] }}"
+        }
+      },
+      "id": "e8ad17ad-b89b-4899-be7c-091ad7f21bcf",
+      "name": "Registrar consulta SGA (diag)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        9472,
+        1344
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH t AS (\n  SELECT t.id, t.company_id, COALESCE(pa.display_name, '?') AS quem, COALESCE(g.name, 'grupo') AS grupo,\n    (SELECT string_agg('- ' || left(COALESCE(m.text, m.caption, '[' || m.type || ']'), 400), E'\\n' ORDER BY m.message_timestamp, m.id)\n       FROM ticket_messages tm JOIN messages m ON m.company_id = tm.company_id AND m.id = tm.message_id\n      WHERE tm.company_id = t.company_id AND tm.ticket_id = t.id) AS msgs\n  FROM tickets t JOIN wa_groups g ON g.id = t.group_id LEFT JOIN participants pa ON pa.id = t.participant_id\n  WHERE t.company_id = $1::bigint AND t.id = $2::bigint)\nSELECT CASE WHEN NULLIF($4::text, '') IS NOT NULL THEN enqueue_outbox(\n         p_company := $1::bigint, p_destination_jid := $4::text, p_type := 'registration_group_notice',\n         p_text := 'Pessoal, preciso de uma ajuda com um pedido.' || E'\\n' || 'Consultor: ' || t.quem || ' (' || t.grupo || ')' || E'\\n'\n                   || 'Motivo: ' || (CASE $3::text WHEN 'inativo' THEN 'associado inativo' WHEN 'novo_contrato' THEN 'pelo tempo em aberto exige novo contrato'\n                        WHEN 'sem_boleto' THEN 'não localizei boleto em aberto' WHEN 'divergencia_nome' THEN 'dados informados não conferem com o cadastro'\n                        WHEN 'erro_sga' THEN 'sistema do associado indisponível' WHEN 'erro_codigo_dia' THEN 'não consegui obter o código do dia'\n                        ELSE 'precisa de conferência da equipe' END) || E'\\n' || 'Mensagens:' || E'\\n' || COALESCE(t.msgs, '-') || E'\\n'\n                   || 'Já avisei o consultor que estamos verificando.',\n         p_key := 'human_card:ticket:' || t.id, p_mode := $6::text, p_group := NULLIF($5::text, '')::bigint, p_ticket := t.id) END AS card_outbox_id\nFROM t;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.ticket_id, $json.pacote?.motivo ?? '', $json.jid_atendimento ?? '', $json.grupo_atendimento_id ?? '', $json.modo] }}"
+        }
+      },
+      "id": "5c1ce1a0-0000-4000-8000-0000000ca2d2",
+      "name": "Card para a equipe (resumo)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        11876,
+        2368
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Chamar ": {
+      "main": [
+        [
+          {
+            "node": "Reunir resultado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Chamado pelo 03": {
+      "main": [
+        [
+          {
+            "node": "Carregar ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pegar presos": {
+      "main": [
+        [
+          {
+            "node": "Carregar ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Carregar ticket": {
+      "main": [
+        [
+          {
+            "node": "Chamar ",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reunir resultado": {
+      "main": [
+        [
+          {
+            "node": "Qual resultado?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Registrar consulta SGA (diag)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qual resultado?": {
+      "main": [
+        [
+          {
+            "node": "Montar boleto (PDF e Pix)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Trava 24h (já avisou este associado?)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar humano",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar confirmação",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar fila",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar boleto (PDF e Pix)": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar boleto e Pix",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enfileirar boleto e Pix": {
+      "main": [
+        [
+          {
+            "node": "Concluir boleto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar redação": {
+      "main": [
+        [
+          {
+            "node": "Redigir",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redigir": {
+      "main": [
+        [
+          {
+            "node": "Extrair texto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extrair texto": {
+      "main": [
+        [
+          {
+            "node": "Texto ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Texto ok?": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar texto ao consultor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Humano: texto inválido",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enfileirar texto ao consultor": {
+      "main": [
+        [
+          {
+            "node": "Concluir texto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Humano: texto inválido": {
+      "main": [
+        [
+          {
+            "node": "Gravar humano",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Trava 24h (já avisou este associado?)": {
+      "main": [
+        [
+          {
+            "node": "Já avisado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Já avisado?": {
+      "main": [
+        [
+          {
+            "node": "Contexto: já encaminhado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tem grupo da terceirizada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contexto: já encaminhado": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem grupo da terceirizada?": {
+      "main": [
+        [
+          {
+            "node": "Montar aviso à terceirizada",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Humano: falha no aviso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar aviso à terceirizada": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar aviso à terceirizada",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enfileirar aviso à terceirizada": {
+      "main": [
+        [
+          {
+            "node": "Aviso enfileirado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Aviso enfileirado?": {
+      "main": [
+        [
+          {
+            "node": "Contexto: encaminhado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Humano: falha no aviso",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contexto: encaminhado": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Humano: falha no aviso": {
+      "main": [
+        [
+          {
+            "node": "Gravar humano",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar humano": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Alerta técnico?",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Card para a equipe (resumo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar fila": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Alerta técnico?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar confirmação": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alerta técnico?": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar alerta técnico",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar revistoria": {
+      "main": [
+        [
+          {
+            "node": "Ler código do dia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler código do dia": {
+      "main": [
+        [
+          {
+            "node": "Extrair código do dia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extrair código do dia": {
+      "main": [
+        [
+          {
+            "node": "Código ok?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Código ok?": {
+      "main": [
+        [
+          {
+            "node": "Precisa terceirizada?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Humano: erro código do dia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Humano: erro código do dia": {
+      "main": [
+        [
+          {
+            "node": "Gravar humano",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Precisa terceirizada?": {
+      "main": [
+        [
+          {
+            "node": "Montar aviso à terceirizada (revistoria)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Contexto: revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar aviso à terceirizada (revistoria)": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar aviso à terceirizada (revistoria)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enfileirar aviso à terceirizada (revistoria)": {
+      "main": [
+        [
+          {
+            "node": "Contexto: revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contexto: revistoria": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A cada 1 min": {
+      "main": [
+        [
+          {
+            "node": "Pegar presos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "all",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "staticData": {
+    "node:A cada 5 min": {
+      "recurrenceRules": [
+        null
+      ],
+      "recurrenceRuleSignatures": [
+        null
+      ]
+    },
+    "node:A cada 1 min": {
+      "recurrenceRules": [
+        null
+      ],
+      "recurrenceRuleSignatures": [
+        null
+      ]
+    }
+  },
+  "nodeGroups": [
+    {
+      "id": "68a6420e-e004-469e-b2f5-d0862899447a",
+      "name": "3. Boleto (PDF e Pix)",
+      "nodeIds": [
+        "166e6a3e-a097-407b-b451-2342a829b30e",
+        "1ce1c6ec-170c-40e5-8b1c-3b14382a0b0e",
+        "ba943fb0-3315-4aa6-8dd5-8065dd567b4d"
+      ],
+      "description": "PDF e Pix entram na outbox (o 05 envia pelo link, com a mensagem do consultor citada). Chave por ticket e ciclo: nunca duplica."
+    },
+    {
+      "id": "b4e399c8-bd7d-4878-8574-6cbefb9627fd",
+      "name": "4. Texto (IA)",
+      "nodeIds": [
+        "107310ec-7007-4427-a588-89811a7c2215",
+        "06f326d7-91b9-417c-ad61-eac88e2a27d3",
+        "a45531bc-177f-488d-97a4-acdcc5fc9f5e",
+        "69326b07-b83f-4821-84cc-fedc47824b47",
+        "1657e246-6a8c-4c90-8d01-d858766d7079",
+        "92b568f9-9281-4ba4-b223-a2f1b9cb3ae0",
+        "92702a72-3c75-4c0d-86c3-6c30c185bbb6"
+      ],
+      "description": "A IA redige respostas curtas; resposta com link, CPF ou placa é barrada e vira ticket humano (com texto padrão para o consultor)."
+    }
+  ],
+  "pinData": {},
+  "versionCounter": 4,
+  "sourceWorkflowId": null,
+  "versionMetadata": {
+    "name": null,
+    "description": null
+  }
+}

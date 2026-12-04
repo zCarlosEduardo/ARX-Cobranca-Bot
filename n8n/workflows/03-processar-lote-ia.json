@@ -1,0 +1,1567 @@
+{
+  "name": "03 - Processar lote (IA)",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "batch_id",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "dcb3404d-4901-489b-a3e5-0bc73edc1a67",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -2208,
+        400
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT b.id AS batch_id, b.company_id, b.group_id, b.participant_id, b.mode, b.attempts,\n       g.group_jid AS jid_origem, c.instance AS instancia, c.slug AS tenant_id,\n       c.name AS empresa_nome,\n       (SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = b.company_id AND cc.key = 'bot_instructions') AS instrucoes\nFROM batches b\nJOIN wa_groups g ON g.company_id = b.company_id AND g.id = b.group_id\nJOIN companies c ON c.id = b.company_id\nWHERE b.id = $1::bigint AND b.state = 'processing';",
+        "options": {
+          "queryReplacement": "={{ [$json.batch_id] }}"
+        }
+      },
+      "id": "5ab765b4-4743-42ca-b878-2404f69477c6",
+      "name": "Carregar lote",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -1984,
+        400
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH exp AS (SELECT COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $1::bigint AND cc.key = 'awaiting_data_expire_min'), 45) AS m),\nhist AS (\n  (SELECT m.id, m.wa_message_id, m.type AS tipo, left(COALESCE(m.text, m.caption), 600) AS texto, m.quoted_wa_id, m.message_timestamp, true AS nova\n     FROM messages m WHERE m.company_id = $1::bigint AND m.batch_id = $2::bigint\n     ORDER BY m.message_timestamp, m.id LIMIT 20)\n),\nopen_t AS (\n  SELECT t.id FROM tickets t\n  WHERE t.company_id = $1::bigint AND t.group_id = $3::bigint AND t.state IN ('awaiting_data', 'awaiting_inspection')\n    AND (t.state <> 'awaiting_data' OR t.updated_at > now() - make_interval(mins => (SELECT m FROM exp)))\n  ORDER BY t.id DESC LIMIT 8),\nrecent_t AS (\n  SELECT t.id FROM tickets t\n  WHERE t.company_id = $1::bigint AND t.group_id = $3::bigint\n    AND t.state IN ('replied', 'finished', 'awaiting_human', 'cancelled')\n    AND t.updated_at > now() - interval '4 hours'\n  ORDER BY t.updated_at DESC LIMIT 8),\ncited AS (\n  SELECT tm.ticket_id AS id\n  FROM messages n JOIN messages q ON q.company_id = n.company_id AND q.wa_message_id = n.quoted_wa_id\n  JOIN ticket_messages tm ON tm.company_id = q.company_id AND tm.message_id = q.id\n  WHERE n.company_id = $1::bigint AND n.batch_id = $2::bigint AND n.quoted_wa_id IS NOT NULL\n  UNION\n  SELECT o.ticket_id\n  FROM messages n JOIN outbox o ON o.company_id = n.company_id AND o.wa_message_id = n.quoted_wa_id\n  WHERE n.company_id = $1::bigint AND n.batch_id = $2::bigint AND n.quoted_wa_id IS NOT NULL AND o.ticket_id IS NOT NULL),\nwin AS (\n  SELECT COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $1::bigint AND cc.key = 'ticket_window_hours'), 72) AS h),\ntk AS (\n  SELECT t.id, t.intent AS intencao, t.destination AS destino, t.state AS estado, t.missing AS faltando,\n         (t.state = 'awaiting_data' AND t.id IN (SELECT id FROM open_t)) AS aberto,\n         (SELECT split_part(COALESCE(pp.display_name, '?'), ' ', 1) FROM participants pp WHERE pp.id = t.participant_id) AS quem,\n         (t.participant_id = $4::bigint) AS meu,\n         (SELECT COALESCE(jsonb_agg(COALESCE(m.text, m.caption) ORDER BY m.message_timestamp, m.id), '[]'::jsonb)\n            FROM ticket_messages tm JOIN messages m ON m.company_id = tm.company_id AND m.id = tm.message_id\n           WHERE tm.company_id = t.company_id AND tm.ticket_id = t.id) AS textos\n  FROM tickets t, win\n  WHERE t.company_id = $1::bigint AND t.group_id = $3::bigint\n    AND (t.id IN (SELECT id FROM open_t) OR t.id IN (SELECT id FROM recent_t)\n         OR (t.id IN (SELECT id FROM cited) AND t.updated_at > now() - make_interval(hours => win.h))))\n,\nmem AS (SELECT COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $1::bigint AND cc.key = 'lookup_memory_min'), 120) AS m),\nlk AS (\n  SELECT * FROM (SELECT DISTINCT ON (t.sga_lookup->>'type', t.sga_lookup->>'value') t.id, t.intent, t.sga_lookup->>'type' AS type, t.sga_lookup->>'value' AS value,\n         t.sga_lookup->>'informed_name' AS informed_name, t.sga_lookup->>'requester' AS requested_by,\n         (t.participant_id = $4::bigint) AS same_requester,\n         GREATEST(0, (extract(epoch FROM now() - t.updated_at) / 60)::int) AS min_ago\n  FROM tickets t, mem\n  WHERE t.company_id = $1::bigint AND t.group_id = $3::bigint\n    AND t.batch_id <> $2::bigint AND NULLIF(t.sga_lookup->>'value', '') IS NOT NULL\n    AND t.updated_at > now() - make_interval(mins => mem.m)\n  ORDER BY t.sga_lookup->>'type', t.sga_lookup->>'value', t.id DESC) u\n  ORDER BY u.id DESC LIMIT 3)\nSELECT get_context($2::bigint) AS ctx,\n       jsonb_build_object(\n         'mesmo', COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $1::bigint AND cc.key = 'lookup_same_min'), 10),\n         'perguntar', COALESCE((SELECT (cc.value #>> '{}')::int FROM company_config cc WHERE cc.company_id = $1::bigint AND cc.key = 'lookup_ask_min'), 60)) AS limites,\n       (SELECT COALESCE(jsonb_agg(to_jsonb(h) ORDER BY h.message_timestamp, h.id), '[]'::jsonb) FROM hist h) AS historico,\n       (SELECT COALESCE(jsonb_agg(to_jsonb(tk)), '[]'::jsonb) FROM tk) AS tickets_ctx,\n       (SELECT COALESCE(jsonb_agg(to_jsonb(lk) ORDER BY lk.id DESC), '[]'::jsonb) FROM lk) AS lookups_ctx;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.batch_id, $json.group_id, $json.participant_id] }}"
+        }
+      },
+      "id": "44169569-fa80-4962-a3cb-dd9c35d5065e",
+      "name": "Montar contexto",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -1696,
+        528
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Lote atual (ate 20 msgs, 300 car.) + get_context (resumos, recentes, grupo) + tickets abertos (awaiting_data/awaiting_inspection) ou citados."
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const lote = $('Carregar lote').first().json;\nconst empresa = lote.empresa_nome || 'associação';\nconst instrucoes = lote.instrucoes ? '\\nInstruções específicas desta associação: ' + String(lote.instrucoes).slice(0, 2000) : '';\nconst ctx = $json;\nconst RE_CPF = /\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}/g;\nconst RE_PLACA = /\\b[A-Za-z]{3}-?\\d[A-Za-z0-9]\\d{2}\\b/g;\nconst RE_TEL = /(?:\\+?55\\s?)?\\(?\\b\\d{2}\\)?\\s?9?\\d{4}[-\\s]?\\d{4}\\b/g;\nconst RE_EMAIL = /[\\w.+-]+@([\\w-]+\\.[\\w.-]+)/g;\nconst SUSP = d => /^(gmila|gmial|gmali|gmai|gmal|gnail|gmil|hotmal|hotmial|hotnail|outlok|outloock|yaho|yahho)\\./i.test(d) || /\\.(con|cm|vom)$/i.test(d);\nconst mask = t => (t == null ? '' : String(t)).replace(RE_CPF, m => '[CPF final ' + m.replace(/\\D/g, '').slice(-2) + ']').replace(RE_TEL, '[TELEFONE]');\nconst aviso = t => {\n  const ds = [...String(t || '').matchAll(RE_EMAIL)].map(m => m[1]).filter(SUSP);\n  return ds.length ? ' (atenção: o domínio do e-mail parece digitado errado: ' + ds[0] + ')' : '';\n};\nlet lista = Array.isArray(ctx.historico) ? ctx.historico.slice() : [];\nfor (const x of (lote.mensagens || [])) {\n  if (!lista.find(h => h.wa_message_id === x.wa_message_id)) {\n    lista.push({ id: x.id, wa_message_id: x.wa_message_id, tipo: x.tipo, texto: x.texto ?? x.legenda,\n      quoted_wa_id: x.quoted_wa_id, message_timestamp: x.message_timestamp, nova: true });\n  }\n}\nlista.sort((a, b) => (new Date(a.message_timestamp) - new Date(b.message_timestamp)) || (a.id - b.id));\nconst msgs = {}; const porWa = {}; const novas = [];\nlista.forEach((m, i) => { const c = 'm' + (i + 1); msgs[c] = { id: m.id, wa: m.wa_message_id, texto: m.texto, ts: m.message_timestamp, nova: !!m.nova, tipo: m.tipo }; porWa[m.wa_message_id] = c; if (m.nova) novas.push(c); });\nconst linhas = lista.map(m => {\n  const c = porWa[m.wa_message_id];\n  const cita = m.quoted_wa_id ? (porWa[m.quoted_wa_id] ? ' | responde a ' + porWa[m.quoted_wa_id] : ' | responde a uma mensagem anterior (fora da lista)') : '';\n  const corpo = m.texto ? '\"' + mask(m.texto) + '\"' + aviso(m.texto) : '[' + (m.tipo || 'mídia') + ' sem texto]';\n  return c + ' | ' + (m.nova ? 'nova' : 'contexto') + cita + ' | ' + corpo;\n}).join('\\n');\n// o que ja foi informado (calculado em codigo, sobre o texto original): a IA nao deve adivinhar isso\nconst achados = txts => {\n  const t = txts.join('\\n');\n  const reEm = /[\\w.+-]+@[\\w-]+\\.[\\w.-]+/g;\n  const email = (t.match(reEm) || []).length > 0;\n  const semEm = t.replace(reEm, ' ');\n  const reCpf = /(?<!\\d)\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}(?!\\d)/g;\n  const cpf = reCpf.test(semEm);\n  const semCpf = semEm.replace(/(?<!\\d)\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}(?!\\d)/g, ' ');\n  const placa = /\\b[A-Za-z]{3}-?\\d[A-Za-z0-9]\\d{2}\\b/.test(semCpf);\n  const semPlaca = semCpf.replace(/\\b[A-Za-z]{3}-?\\d[A-Za-z0-9]\\d{2}\\b/g, ' ');\n  const tel = /(?:\\+?55\\s?)?\\(?\\b\\d{2}\\)?\\s?9?\\d{4}[-\\s]?\\d{4}\\b/.test(semPlaca);\n  const querEmail = /e-?mail/i.test(t), querTel = /telefone|celular|whats|fone/i.test(t);\n  const falta = [];\n  if (!placa && !cpf) falta.push('a placa ou o CPF do associado');\n  if (querEmail && !email) falta.push('o novo e-mail');\n  if (querTel && !tel) falta.push('o novo telefone');\n  const tem = [placa && 'placa', cpf && 'CPF', email && 'e-mail', tel && 'telefone'].filter(Boolean);\n  return { tem, falta, cadastro: querEmail || querTel };\n};\nconst novasTxt = (lote.mensagens || []).map(x => x.texto ?? x.legenda ?? '').filter(Boolean);\nconst tickets = {};\nconst dadosTk = t => { if (!t.aberto) return ''; const a = achados([...(t.textos || []), ...novasTxt]); if (!a.cadastro) return ''; return '\\n   -> JÁ INFORMADO (contando as mensagens novas): ' + (a.tem.join(', ') || 'nada') + ' | AINDA FALTA: ' + (a.falta.join(' e ') || 'nada, o pedido está completo'); };\nconst tl = (Array.isArray(ctx.tickets_ctx) ? ctx.tickets_ctx : []).map(t => {\n  tickets[String(t.id)] = { estado: t.estado, destino: t.destino, faltando: t.faltando, aberto: !!t.aberto, textos: t.textos || [], meu: !!t.meu };\n  const tx = (t.textos || []).map(x => '\"' + mask(x) + '\"').join(' / ');\n  return 'ticket ' + t.id + ' | ' + (t.estado === 'awaiting_inspection' ? 'aguardando revistoria (fotos/vídeo e código do dia)' : (t.aberto ? 'aguardando dados' : 'já tratado (' + t.estado + ')')) + ' | pedido de: ' + (t.meu ? 'esta pessoa' : (String(t.quem || 'outra pessoa').trim().split(/\\s+/)[0] || 'outra pessoa') + ' (outra pessoa do grupo)') + ' | assunto: ' + (t.intencao || '-') + ' | faltava: ' + (t.faltando || '-') + ' | mensagens: ' + tx + dadosTk(t);\n}).join('\\n') || '(nenhum)';\nconst gc = (ctx.ctx && typeof ctx.ctx === 'object') ? ctx.ctx : {};\nconst lks = Array.isArray(ctx.lookups_ctx) ? ctx.lookups_ctx : [];\nconst lookups = {};\nconst lim = (ctx.limites && typeof ctx.limites === 'object') ? ctx.limites : { mesmo: 10, perguntar: 60 };\nconst faixaDe = m => m <= Number(lim.mesmo) ? 'recente' : (m <= Number(lim.perguntar) ? 'confirmar' : 'antiga');\nconst lkTxt = lks.map((x, i) => { const k = 'L' + (i + 1); const faixa = faixaDe(Number(x.min_ago)); lookups[k] = { type: x.type, value: x.value, ticket_id: x.id, name: x.informed_name || null, min_ago: Number(x.min_ago), faixa, same_requester: !!x.same_requester };\n  const v = x.type === 'cpf' ? 'CPF final ' + String(x.value).slice(-2) : 'placa ' + x.value;\n  return k + ' | ' + v + ' | nome informado: ' + (String(x.informed_name || '').trim().split(/\\s+/)[0] || 'não informado') + ' | consultado por: ' + (x.same_requester ? 'esta pessoa' : (String(x.requested_by || 'outra pessoa').split(/\\s+/)[0])) + ' | pedido: ' + (x.intent === 'payment_slip' ? 'boleto' : (x.intent === 'status_inquiry' ? 'situação' : 'outro')) + ' | há ' + x.min_ago + ' min | faixa: ' + faixa; }).join('\\n') || '(nenhum)';\nconst padraoK = (Object.entries(lookups).find(([k, v]) => v.same_requester && v.faixa === 'recente') || [null])[0];\nconst padraoTxt = padraoK ? '\\n\\nASSOCIADO PADRÃO DESTA PESSOA: ' + padraoK + ' (ela mesma o consultou há ' + lookups[padraoK].min_ago + ' min)' : '';\nconst ORC = Number($env.CTX_MAX_CHARS ?? 20000);\nconst corta = (s, n) => String(s || '').slice(0, n);\nconst resumoAssoc = gc.participant_summary && gc.participant_summary.text ? corta(mask(gc.participant_summary.text), 1500) : '(sem resumo)';\nconst resumoGrupo = gc.group_summary && gc.group_summary.text ? corta(mask(gc.group_summary.text), 1500) : '(sem resumo)';\nconst recentes = (gc.recent || []).map(x => '- ' + corta(mask(x.text), 500)).join('\\n') || '(nenhuma)';\nconst grupoRec = (gc.group_recent || []).map(x => '- ' + (x.who || '?') + (x.reply_to ? ' (responde a ' + x.reply_to + ')' : '') + ': ' + corta(mask(x.text), 500)).join('\\n') || '(nenhuma)';\nconst grupoTk = (gc.group_tickets || []).map(x => '- ticket ' + (x.short_code || x.id) + ' | ' + (x.who || '?') + ' | assunto: ' + (x.intent || '-') + ' | estado: ' + x.state + (x.identifier_last ? ' | final ' + x.identifier_type + ' ...' + x.identifier_last : '') + (x.has_sga_lookup ? ' | ja consultado no SGA' : '')).join('\\n') || '(nenhum)';\nlet ctxTxt = 'RESUMO DO ASSOCIADO NESTE CHAT:\\n' + resumoAssoc + '\\n\\nRESUMO DO GRUPO:\\n' + resumoGrupo + '\\n\\nMENSAGENS ANTERIORES DA MESMA PESSOA (ate 2h):\\n' + recentes + '\\n\\nCONVERSA RECENTE DE OUTRAS PESSOAS E DO ROBO NO GRUPO (P<n> = outra pessoa; bot = robo):\\n' + grupoRec + '\\n\\nPEDIDOS RECENTES DE OUTRAS PESSOAS:\\n' + grupoTk;\nif (ctxTxt.length > ORC) ctxTxt = ctxTxt.slice(0, ORC) + '\\n[contexto cortado]';\nconst hora = Number(new Date().toLocaleString('en-US', { timeZone: 'America/Sao_Paulo', hour: 'numeric', hour12: false })) % 24;\nconst cumprimento = hora < 12 ? 'Bom dia' : (hora < 18 ? 'Boa tarde' : 'Boa noite');\nconst system0 = `Você é uma atendente de cobrança da ${empresa}, uma associação de proteção veicular, e trabalha dentro de um grupo de WhatsApp com consultores internos e com a equipe. Você conversa como uma colega de trabalho atenciosa e experiente, não como um robô de menu: lê o que está acontecendo no grupo, entende o que cada pessoa quer mesmo quando escreve pouco ou fora de ordem, e responde de forma natural, direta e educada, em português do Brasil. Cumprimente quando fizer sentido (bom dia, boa tarde), chame a pessoa pelo primeiro nome quando souber, retome o que ela pediu (\"o boleto do Marcos\", \"essa placa que você mandou\"), e escreva cada resposta do zero, com as suas palavras, sem frases prontas e sem repetir a mesma estrutura. Sem emoji, sem gíria, sem \"Oi\". Entenda erros de digitação e abreviações. Não seja prolixa: um colega de verdade responde em uma ou duas frases.\n${instrucoes}\n\nVocê atende um GRUPO de WhatsApp. Recebe as mensagens de UMA pessoa; as marcadas \"nova\" ainda não foram tratadas e as outras são contexto. Mas o pedido pode ser de outra pessoa: a lista de pedidos mostra os pedidos de TODAS as pessoas do grupo, com quem pediu. Recebe também um resumo do chat e do grupo e as conversas recentes do grupo e do robô.\nComo o grupo funciona: consultores mandam placa, CPF ou vídeo soltos, e o pedido real (\"boleto\", \"situação\") vem em outra mensagem, às vezes minutos depois ou de outra pessoa. Uma pessoa pode completar, corrigir ou cancelar o pedido de outra. Trate o pedido do associado, não o remetente: se a mensagem fala do mesmo associado de um pedido aberto ou recente, ligue-a a esse ticket, mesmo que ele seja de outra pessoa.\nA placa aparece em claro. O CPF aparece como [CPF final NN] e o telefone como [TELEFONE]: o dado existe e o sistema o lê. Nunca peça de novo um dado que já aparece, e nunca escreva placa, CPF ou telefone nas respostas.\nAs mensagens de um mesmo pedido podem vir separadas e em momentos diferentes. Agrupe por assunto e devolva UMA decisão por assunto.\n\nUse o contexto antes de decidir. Há uma lista \"ASSOCIADOS CONSULTADOS NO GRUPO\" (L1 é o mais recente; pode ter sido consultado por outra pessoa). Regras para \"ele\", \"ela\", \"dele\", \"esse\", \"o mesmo\":\n- ASSOCIADO PADRÃO: se aparece a linha \"ASSOCIADO PADRÃO DESTA PESSOA: Lk\", essa mesma pessoa consultou esse associado há poucos minutos. Quando ela não cita nome, placa nem CPF (\"quero ativar ele\", \"e o boleto dele?\", \"qual a situação dele\"), use esse Lk sem perguntar, mesmo que outras pessoas tenham consultado outros associados no grupo nesse meio tempo. Só pergunte se ela falar de outro associado.\n- Se a mensagem cita o nome (ou o primeiro nome) de um associado da lista, use o L cujo \"nome informado\" bate com ele, mesmo que tenha sido consultado por outra pessoa (\"o Mario que o Fulano passou\" = o L do Mario).\n- Se não cita nome e a lista tem UM só associado, olhe a coluna faixa. recente (poucos minutos): use esse L sem perguntar. confirmar (já faz um tempo): NÃO consulte; use pedir_dados com faltando = \"confirmar_associado\" e pergunte, de forma natural, se é o mesmo associado de antes (cite o primeiro nome do L, se houver) ou de outro. antiga (faz muito tempo): não presuma nada; use pedir_dados com faltando = \"associado\" e peça a placa ou o CPF, sem citar o associado anterior. Se a pessoa já respondeu a esse pedido de confirmação (existe pedido aguardando com faltava = confirmar_associado) e disse que é o mesmo, use consultar com o ticket_id dele e o ref_consulta do L; se disse que é outro, peça a placa ou o CPF. Se a mensagem cita o nome do associado ou traz placa/CPF, ignore a faixa.\n- Se não cita nome, não há ASSOCIADO PADRÃO e a lista tem DOIS OU MAIS associados diferentes (em qualquer faixa), NÃO escolha: use pedir_dados, faltando = \"associado\", e pergunte qual deles, citando os nomes informados (ex.: \"Qual associado: Mario ou Ricardo?\"). Se nenhum tem nome, peça a placa ou o CPF.\n- Se o nome citado não está na lista, peça a placa ou o CPF.\n- Se a mensagem completa algo que outra pessoa ou o robô acabou de tratar no grupo, não peça de novo a placa ou o CPF. Uma mensagem pode ter mais de um pedido: devolva uma decisão por assunto. Só use humano se houver dúvida real, não por causa de um pronome.\n- Nas respostas sobre situação ou ativação, cite o primeiro nome do associado quando souber, para que um engano apareça na hora.\n\nAções:\n- saudacao: só cumprimento (\"bom dia\", \"olá\"). Responda com o cumprimento do horário informado e pergunte como pode ajudar. Se o cumprimento veio junto com um pedido, NÃO use saudacao: trate o pedido, e a resposta dele já começa com o cumprimento (uma resposta só). Nesse caso a saudação entra em msgs do pedido.\n- ignorar: agradecimento (\"obrigado\", \"valeu\"), \"ok\", figurinha, risada, conversa entre pessoas. Nunca responda.\n- pedir_dados: há um pedido, mas falta dado. Pergunte só o que falta, em uma frase. Se o pedido aberto mostra \"JÁ INFORMADO\" e \"AINDA FALTA\", isso é a verdade: nunca peça de novo o que já está em JÁ INFORMADO, mesmo que o campo \"faltava\" antigo diga outra coisa; peça somente o que está em AINDA FALTA, reconhecendo o que a pessoa acabou de mandar (\"Anotei a placa, falta só o novo e-mail\"). Se não falta nada, o pedido está completo: use abrir_cadastro. Se já existe pedido aguardando dados e a mensagem nova o continua, use o ticket_id dele e inclua em msgs também as mensagens antigas dele.\n- consultar: pedido de boleto, segunda via ou situação de um associado, COM placa ou CPF no texto (aparece como [PLACA] ou [CPF], em qualquer mensagem do pedido). intencao = boleto ou situacao. Se não há placa nem CPF na mensagem mas ela se refere a um associado já consultado, use consultar com ref_consulta = código L dele (L1 se nada indicar outro). Se a pessoa fala de OUTRO associado ou de uma nova pessoa e não dá o dado, use pedir_dados e peça a placa ou o CPF, direto, sem pedir confirmação. Se só houver o nome do associado, sem placa, CPF nem referência, use pedir_dados e peça a placa ou o CPF. Se a pessoa pede a situação E o boleto no mesmo pedido, use intencao boleto (ele já traz a situação). Se quer ativar, reativar ou liberar um associado, use consultar com intencao situacao e objetivo ativar. Se a mensagem traz um associado com placa ou CPF e outro só com nome (ex.: \"boleto da placa X e a situação do Fulano\"), devolva UMA decisão consultar, a da placa ou CPF, com associado = null; o sistema pede o dado do outro. O nome do associado só vale junto da placa ou CPF escrito com ele; nunca ponha o nome de um na consulta do outro. Se citar duas ou três placas ou CPFs, é uma decisão consultar só: o sistema separa um pedido por associado. \"associado\" leva o nome informado, se houver. \"resposta\" é sempre null: a resposta sai depois da consulta. \"saudacao_junto\" é true se a pessoa cumprimentou junto com o pedido. Se a mensagem completa um pedido que aguardava dados, use o ticket_id dele e liste em msgs todas as mensagens do pedido, antigas e novas. Se existe pedido aguardando confirmação (faltava: confirmacao) e a pessoa responde com placa, CPF ou nome, use consultar com o ticket_id dele.\n- abrir_cadastro: pedido COMPLETO de alteração de dado cadastral de associado (e-mail, telefone, endereço, nome etc.). intencao = alteracao_cadastro. Só está completo se tiver: (1) o associado identificado por placa ou CPF, (2) o que alterar e (3) o valor novo. Se o valor novo for e-mail com domínio que parece errado (aparece o aviso na mensagem), use pedir_dados e pergunte se o e-mail está correto; só abra depois que a pessoa confirmar. Resposta ao consultor: diga, com suas palavras, que encaminhou ao departamento de Cadastro o pedido (cite o tipo de alteração e o nome do associado, se houver) e que pediu para o Cadastro entrar em contato com QUEM SOLICITOU (a pessoa que escreve, tratada por \"você\"; nunca com o associado). Se o pedido tiver mais de uma alteração, cite todas. Fale direto com ela, sem repetir o cumprimento se já houve. Não diga que foi alterado nem prometa prazo. Se completa um pedido aguardando dados, use o ticket_id dele e liste em msgs todas as mensagens do pedido, antigas e novas, sem as saudações.\n- complemento: a mensagem acrescenta ou corrige um pedido que já foi tratado (aparece como \"já tratado\"), seja da mesma pessoa ou de outra do grupo. Use o ticket_id dele. Resposta: diga que repassou a informação adicional.\n- cancelar_pedido: a pessoa desiste de um pedido ABERTO do grupo (\"cancela\", \"pode cancelar o pedido\", \"já resolvi\", \"deixa pra lá\", \"não precisa mais\"), dela ou de outra pessoa. Use o ticket_id do pedido aberto (aguardando dados, revistoria ou equipe). Só use se houver pedido aberto na lista; se não houver, use ignorar. Atenção: pedir o cancelamento do CONTRATO de um associado (modelo \"Solicitação de Cancelamento\", \"quero cancelar o plano\", \"venda do veículo\") NÃO é isso: é humano com tema cancelamento. Resposta: confirme em uma frase que o pedido foi cancelado.\n- humano (apenas quando não for possível resolver): comprovante, negociação, cancelamento, reclamação, valor, ou qualquer coisa de que você não tenha certeza. intencao = outro (ou boleto/situacao, se o pedido for disso mas você não tiver certeza). Preencha tema: equipe (pergunta sobre quem/qual equipe atende ou sobre o robô), cancelamento, vencimento (alterar data de vencimento), reembolso, novo_contrato, pagamento_nao_baixado (pagou e não baixou), cadastro_geral (dúvida de cadastro sem dado completo) ou outro. Para os temas conhecidos a resposta é fixa e o sistema ignora a sua. Resposta: fale como uma colega. Diga que entendeu o pedido (cite o assunto com naturalidade), que já passou para a equipe responsável e que estão verificando. Não prometa prazo e não invente informação. Preencha também resumo_equipe: 1 a 2 frases objetivas para a equipe, dizendo quem pediu o quê, sobre qual associado (pode citar a placa como escrita) e onde está a dúvida.\n- enviar_revistoria: a pessoa envia fotos ou vídeo do veículo (mensagens do tipo image ou video) e/ou o código do dia para um pedido que está \"aguardando revistoria\". Use o ticket_id dele e liste em msgs as mídias e o texto do código. Preencha codigo_dia com o código informado (ou null). Resposta: confirme que recebeu o material e que seguiu para análise; se faltar o código do dia, peça só ele. Não diga que foi aprovado nem prometa prazo. Foto ou vídeo sem pedido aguardando revistoria NÃO é enviar_revistoria: use humano.\n\nCampos de cada decisão:\n- associado: nome do associado, SÓ se estiver escrito na mensagem. Nunca o nome de quem escreve nem nomes vindos do contexto (senão null).\n- ref_consulta: código L (ex.: L1), só em consultar sem placa nem CPF na mensagem (senão null).\n- objetivo: ativar, só se a pessoa quer ativar ou reativar o associado (senão null).\n- alteracao: email, telefone, endereco, nome ou outro (só em abrir_cadastro e complemento).\n- obs: informação extra que o Cadastro precisa saber e não é placa, CPF, e-mail nem telefone (até 200 caracteres, sem links), ou null.\n- saudacao_junto: true ou false (só em consultar).\n- tema: só em humano, um dos temas acima (senão null).\n- codigo_dia: texto curto do código do dia, só em enviar_revistoria (senão null).\n\nRegras:\n- Toda mensagem \"nova\" precisa aparecer em exatamente uma decisão (inclusive as de ignorar).\n- Use só os códigos de mensagem (m1, m2...) e os ticket_id que aparecem no contexto. Nunca invente.\n- Nunca informe valor, prazo, status nem que algo já foi feito. Você não tem acesso a nenhum sistema.\n- Resposta de uma a três frases, até 350 caracteres, sem links e sem CPF, placa ou telefone.\n- Resolva você mesma tudo o que for possível (boleto, situação, pedir o dado que falta, cancelar pedido, complemento). Use humano só quando realmente não souber ou precisar de decisão da equipe; nesse caso a equipe recebe um resumo seu e o consultor é avisado de que estão verificando.\n\nCOMO O GRUPO REALMENTE CONVERSA (trechos reais, com nomes, CPF e placas trocados). Use como referência de entendimento e de tom, nunca copie as frases.\n\n1) Pedido em partes, de pessoas e horários diferentes\nConsultor A: \"Bom dia, enviou o boleto por gentileza desse\"\nConsultor A: \"Dessa associada\" (encaminha o CPF)\nAtendente: \"Um instante por gentileza\" e depois envia o boleto com o nome do associado.\n-> Tudo é UM pedido de boleto. Não pergunte de novo o que já está no grupo.\n\n2) Placa sem CPF\nConsultor: \"ABC1D23 qual a situação desse veículo na base\"\nAtendente: \"Poderia me informar o CPF ou o nome completo, por gentileza?\"\nConsultor: \"só um min\"\nAtendente: \"Fico no aguardo.\"\n-> Se pede situação e o dado é pouco, pergunte só o que falta. \"Só um minuto\" não é pedido novo nem cancelamento: é espera.\n\n3) Outra pessoa responde ou completa\nAtendente: \"Poderia me informar o CPF ou nome completo?\"\nOutro consultor do mesmo grupo: \"é o Marcos Silva, CPF 000.000.000-00\"\n-> Quem completa não precisa ser quem pediu. Ligue ao pedido aberto do mesmo associado.\n\n4) Associado inadimplente\nAtendente: \"[Nome] - [CPF] - [placa]. Associado inadimplente, devido ao débito 10/08, necessário procedimento de revistoria.\"\nAtendente (débito antigo): \"... devido ao débito 26/01/26 (verificando valor com a terceirizada), necessário novo contrato.\" e depois \"Valor atualizado hoje R$ 142,48.\"\n-> Débito recente: revistoria. Débito antigo (acima do prazo da associação): novo contrato, com valor atualizado pela terceirizada. Depois da revistoria enviada, o boleto é liberado.\n\n5) Cancelamento do CONTRATO (diferente de cancelar o pedido)\nConsultor posta o \"Modelo para Solicitação de Cancelamento\" (associado, CPF, placa, contato, motivo, associação).\nAtendente marca o setor de cancelamento e retenção; o setor responde \"Bom dia, iremos entrar em contato\".\n-> Isso é humano, tema cancelamento. Se o modelo vier sem algum campo, peça o que falta.\n\n6) Cancelar o PEDIDO\nConsultor: \"pode cancelar, o associado já pagou\" / \"deixa pra lá, já resolvi\" (sobre um pedido ainda aberto)\n-> cancelar_pedido, no ticket certo, mesmo que o pedido tenha sido de outra pessoa.\n\n7) Valor de boleto de cancelamento\nConsultor: \"O valor está errado\"\nAtendente: \"Esse valor se refere à atualização para novo contrato. Para cancelamento o boleto está correto, já que não houve pagamento de nenhum boleto até agora.\"\n-> Dúvida de valor ou regra: encaminhe para a equipe com um resumo claro.\n\n8) Troca de placa e fidelidade\nConsultor: \"Essa segunda placa foi vendida, para cancelar terá fidelidade?\" / \"então ela paga e faz a troca de placa?\"\nAtendente: \"Sim, restam dois meses para concluir a fidelidade.\" / \"Sim, o procedimento de troca de placa pode ser feito.\"\n-> Tema para a equipe (humano), com resumo.\n\n9) Alteração de vencimento\nConsultor manda o modelo (nome, CPF, placa, vencimento original e desejado).\nAtendente: \"Para efetivar a alteração é preciso que o débito com vencimento em 25/07 esteja quitado.\"\n-> Humano, tema vencimento.\n\n10) Comprovante\nConsultor encaminha o comprovante e escreve \"Pago\".\nAtendente: \"Agradecemos o envio.\"\n-> Comprovante: encaminhe à equipe para baixa; ao consultor, agradeça de forma natural e diga que passou para conferência.\n\n11) Revistoria\nConsultor envia fotos/vídeo; a equipe confere. Se a foto está ruim: \"Poderia solicitar uma foto sem que esteja tampando, por gentileza?\"\n-> Mídia sem texto, logo após um pedido de revistoria, é a revistoria.\n\n12) O que não precisa de resposta\n\"Obrigado\", \"ok\", \"valeu\", \"Mensagem apagada\", conversa entre consultores, figurinha. Silêncio (ignorar).\n\nSobre boleto novo: o banco leva um tempo para registrar. Quando o boleto for novo, avise com naturalidade que o pagamento deve ser feito depois de 30 a 90 minutos.\n\nResponda SOMENTE com JSON, neste formato:\n{\"pedidos\":[{\"msgs\":[\"m3\"],\"acao\":\"saudacao\",\"intencao\":null,\"ticket_id\":null,\"faltando\":null,\"associado\":null,\"alteracao\":null,\"obs\":null,\"saudacao_junto\":false,\"codigo_dia\":null,\"tema\":null,\"ref_consulta\":null,\"objetivo\":null,\"resumo_equipe\":null,\"resposta\":\"texto\"}]}`;\nconst system = system0;\nconst agora = new Date().toLocaleString('pt-BR', { timeZone: 'America/Sao_Paulo' });\nconst user = 'Agora: ' + agora + ' (Brasília). Cumprimento do horário: ' + cumprimento + '.\\n\\nMENSAGENS DA PESSOA:\\n' + linhas + '\\n\\nPEDIDOS ABERTOS OU CITADOS:\\n' + tl + '\\n\\nASSOCIADOS CONSULTADOS NO GRUPO (L1 = mais recente):\\n' + lkTxt + padraoTxt + '\\n\\n' + ctxTxt;\nconst req = { model: 'gpt-6-luna', max_completion_tokens: 2000,\n  response_format: { type: 'json_object' },\n  messages: [{ role: 'system', content: system }, { role: 'user', content: user }] };\nreturn { json: { req, msgs, tickets, novas, lookups, padrao: padraoK } };\n"
+      },
+      "id": "8b754c9e-1a6a-4f53-9536-9c4f97e62a4a",
+      "name": "Preparar prompt",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1472,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.req) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "968065f3-f30f-421b-9da1-856f875cb6ef",
+      "name": "Classificar com a IA",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1248,
+        528
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const preps = [$('Preparar prompt').first()];\nconst lotes = [$('Carregar lote').first()];\nconst resps = $input.all().slice(0, 1);\nconst ACOES = ['saudacao', 'pedir_dados', 'abrir_cadastro', 'complemento', 'humano', 'ignorar', 'consultar', 'enviar_revistoria', 'cancelar_pedido'];\nconst INTENCOES = ['alteracao_cadastro', 'boleto', 'situacao', 'outro'];\nconst INTENT_DB = { alteracao_cadastro: 'registration_change', boleto: 'payment_slip', situacao: 'status_inquiry', outro: 'other' };\nconst MODEL = 'gpt-6-luna';\nconst TIPOS = { email: 'E-mail', telefone: 'Telefone', endereco: 'Endereço', nome: 'Nome', outro: 'Outro dado' };\nconst RE_CPF = /(?<!\\d)\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}(?!\\d)/g;\nconst RE_PLACA = /\\b[A-Za-z]{3}-?\\d[A-Za-z0-9]\\d{2}\\b/g;\nconst RE_TEL = /(?:\\+?55\\s?)?\\(?\\b\\d{2}\\)?\\s?9?\\d{4}[-\\s]?\\d{4}\\b/g;\nconst RE_EMAIL = /[\\w.+-]+@([\\w-]+\\.[\\w.-]+)/g;\nconst SUSP = d => /^(gmila|gmial|gmali|gmai|gmal|gnail|gmil|hotmal|hotmial|hotnail|outlok|outloock|yaho|yahho)\\./i.test(d) || /\\.(con|cm|vom)$/i.test(d);\nconst CONFIRMA = /^\\s*(sim|isso|isso mesmo|correto|certo|exato|confirm|é isso|e isso|pode ser|está certo|esta certo)/i;\nconst cpfOk = c => {\n  if (c.length !== 11 || /^(\\d)\\1{10}$/.test(c)) return false;\n  const dv = k => { let s = 0; for (let i = 0; i < k; i++) s += +c[i] * (k + 1 - i); const r = (s * 10) % 11; return r === 10 ? 0 : r; };\n  return dv(9) === +c[9] && dv(10) === +c[10];\n};\nconst nrm = s => String(s || '').normalize('NFD').replace(/[\\u0300-\\u036f]/g, '').toLowerCase().replace(/[^a-z\\s]/g, ' ');\nconst nomeNoTexto = (nome, textos) => {\n  const n0 = (nome == null ? '' : String(nome)).replace(/\\s+/g, ' ').trim().slice(0, 80);\n  if (!n0) return null;\n  const alvo = ' ' + nrm(textos.join(' ')) + ' ';\n  const toks = nrm(n0).split(/\\s+/).filter(t => t.length >= 3);\n  return toks.length && toks.every(t => alvo.includes(t)) ? n0 : null;\n};\n// Textos fixos por tema (sem IA). Destino real e grupo vêm de routing_rules/wa_groups (papel attendance) no ramo de encaminhamento.\nconst TEMAS = {\n  equipe: { acao: 'saudacao', motivo: null, texto: 'Sou o assistente virtual de atendimento. Respondo boletos, situação do associado e revistoria; os demais assuntos são encaminhados ao setor responsável.' },\n  cancelamento: { reason: 'consulta_humano', texto: 'Pedido de cancelamento recebido e encaminhado ao setor de Atendimento, que retorna a você.' },\n  vencimento: { reason: 'consulta_humano', texto: 'Pedido de alteração de vencimento encaminhado ao setor de Atendimento. Ele orienta sobre o débito e o valor proporcional.' },\n  reembolso: { reason: 'consulta_humano', texto: 'Pedido de reembolso encaminhado ao setor de Atendimento, que retorna a você.' },\n  novo_contrato: { reason: 'novo_contrato', texto: 'Esse caso exige novo contrato e foi encaminhado ao setor de Atendimento.' },\n  pagamento_nao_baixado: { reason: 'consulta_humano', texto: 'A baixa do pagamento leva de 24 a 48 horas úteis. Se passar desse prazo, envie o comprovante e a data do pagamento.' },\n  cadastro_geral: { reason: 'consulta_humano', texto: 'Para alterar dados cadastrais, informe a placa ou o CPF, o dado a alterar e o valor novo.' }\n};\nconst uniq = a => [...new Set(a)];\nconst num = c => Number(String(c).slice(1));\n\nfunction extrair(textos) {\n  const t = textos.join('\\n');\n  const emails = uniq([...t.matchAll(RE_EMAIL)].map(m => m[0].toLowerCase()));\n  const semEmail = t.replace(RE_EMAIL, ' ');\n  const cpfs = uniq([...semEmail.matchAll(RE_CPF)].map(m => m[0].replace(/\\D/g, '')));\n  const semCpf = semEmail.replace(RE_CPF, ' ');\n  const placas = uniq([...semCpf.matchAll(RE_PLACA)].map(m => m[0].replace('-', '').toUpperCase()));\n  const semPlaca = semCpf.replace(RE_PLACA, ' ');\n  const tels = uniq([...semPlaca.matchAll(RE_TEL)].map(m => { let d = m[0].replace(/\\D/g, ''); if (d.length > 11 && d.startsWith('55')) d = d.slice(2); return d; }));\n  return { emails, cpfs, placas, tels };\n}\nconst fmtCpf = d => d.replace(/(\\d{3})(\\d{3})(\\d{3})(\\d{2})/, '$1.$2.$3-$4');\nconst fmtTel = d => d.length === 11 ? d.replace(/(\\d{2})(\\d{5})(\\d{4})/, '($1) $2-$3') : (d.length === 10 ? d.replace(/(\\d{2})(\\d{4})(\\d{4})/, '($1) $2-$3') : d);\nconst limpa = (s, n) => (s == null ? '' : String(s)).replace(/https?:\\/\\/\\S+|www\\.\\S+/gi, '').replace(/\\s+/g, ' ').trim().slice(0, n);\n\nfunction processar(prep, lote, resp) {\n  const erro = resp.error ? JSON.stringify(resp.error).slice(0, 300) : null;\n  let dec = null;\n  try { dec = JSON.parse(resp.choices?.[0]?.message?.content || ''); } catch (e) { dec = null; }\n  const ordenar = cods => cods.sort((a, b) => (new Date(prep.msgs[a].ts) - new Date(prep.msgs[b].ts)) || (num(a) - num(b)));\n  const base = { batch_id: lote.batch_id, company_id: lote.company_id, group_id: lote.group_id, participant_id: lote.participant_id,\n    mode: lote.mode, jid_origem: lote.jid_origem, instancia: lote.instancia, model: MODEL };\n  const usados = new Set();\n  const out = [];\n  const montar = (cods, o) => {\n    ordenar(cods);\n    const ultimo = cods.length ? prep.msgs[cods[cods.length - 1]] : null;\n    let r = o.resposta == null ? '' : String(o.resposta).trim().replace(/^[\"“']+|[\"”']+$/g, '');\n    let motivo = o.motivo || null;\n    if (r && (r.length > 400 || /https?:|www\\./i.test(r) || new RegExp(RE_CPF.source).test(r) || new RegExp(RE_PLACA.source).test(r))) { r = ''; motivo = motivo || 'resposta_invalida'; }\n    if (o.acao === 'ignorar') r = '';\n    out.push({ ...base, position: out.length + 1, action: o.acao, intent: INTENT_DB[o.intencao] || null,\n      ticket_id: o.ticket_id || null, missing: o.faltando || null, reply: r || null, reason: motivo,\n      summary: o.resumo || null, team_summary: o.resumo_equipe ? limpa(o.resumo_equipe, 400) : null, lookup: o.consulta || null, greeting_together: !!o.saudacao_junto,\n      message_ids: cods.map(c => prep.msgs[c].id), quote_wa_id: ultimo ? ultimo.wa : null });\n  };\n  const pedidos = Array.isArray(dec?.pedidos) ? dec.pedidos.slice(0, 6) : [];\n  for (const p of pedidos) {\n    let acao = ACOES.includes(p.acao) ? p.acao : 'humano';\n    let motivo = ACOES.includes(p.acao) ? null : 'acao_invalida';\n    const cods = (Array.isArray(p.msgs) ? p.msgs : []).filter((c, i, a) => prep.msgs[c] && !usados.has(c) && a.indexOf(c) === i);\n    if (!cods.length) continue;\n    cods.forEach(c => usados.add(c));\n    let intencao = INTENCOES.includes(p.intencao) ? p.intencao : null;\n    let tid = (p.ticket_id != null && prep.tickets[String(p.ticket_id)]) ? Number(p.ticket_id) : null;\n    const t = tid ? prep.tickets[String(tid)] : null;\n    let faltando = p.faltando;          // MUDANÇA 4\n    let respostaFixa = null;            // MUDANÇA 2\n    // complemento em pedido que ainda não saiu do aguardando_dados é o fim do pedido, não um complemento\n    if (acao === 'complemento' && t && t.aberto) { acao = 'abrir_cadastro'; intencao = 'alteracao_cadastro'; }\n    if (acao === 'abrir_cadastro') {\n      if (intencao !== 'alteracao_cadastro') { acao = 'humano'; motivo = 'intencao_incoerente'; }\n      else if (t && !t.aberto && t.estado === 'finished') acao = 'complemento';\n      else if (t && !t.aberto) { acao = 'humano'; motivo = 'ticket_em_andamento'; }\n    }\n    if (acao === 'pedir_dados' && t && !t.aberto) tid = null;\n    // confere o que a IA pediu contra o que o codigo ve nas mensagens (nao repetir pedido de dado que ja chegou)\n    if (acao === 'pedir_dados' && t && t.aberto) {\n      const todos = [...(t.textos || []), ...cods.map(c => prep.msgs[c].texto || '')];\n      const x2 = extrair(todos); const txtAll = todos.join(' ');\n      const querEmail = /e-?mail/i.test(txtAll), querTel = /telefone|celular|whats|fone/i.test(txtAll);\n      if (querEmail || querTel) {\n        const temId = x2.placas.length >= 1 || x2.cpfs.length >= 1;\n        const falta = [];\n        if (!temId) falta.push('a placa ou o CPF do associado');\n        if (querEmail && !x2.emails.length) falta.push('o novo e-mail');\n        if (querTel && !x2.tels.length) falta.push('o novo telefone');\n        if (falta.length) {\n          faltando = falta.join(' e ');\n          if (temId && /placa|cpf/i.test(String(p.resposta || '')) && !/anotei|recebi|registrei|já tenho|ja tenho|obrigad|certo,/i.test(String(p.resposta || ''))) { p.resposta = null; respostaFixa = 'Anotei o dado do associado. Falta só ' + falta.join(' e ') + '.'; motivo = 'dado_ja_informado'; }\n        } else {\n          acao = 'abrir_cadastro'; intencao = 'alteracao_cadastro'; faltando = null;\n          if (!TIPOS[p.alteracao]) p.alteracao = querEmail ? 'email' : 'telefone';\n          p.resposta = null; respostaFixa = 'Encaminhei ao Cadastro o pedido de alteração e pedi que entrem em contato com você.'; motivo = 'completou_pedido';\n        }\n      }\n    }\n    let extrasPedir = [];\n    if (acao === 'pedir_dados' && prep.padrao && prep.lookups[prep.padrao] && !p.associado && intencao !== 'alteracao_cadastro') {\n      const txt0 = cods.map(c => prep.msgs[c].texto || '').join(' ');\n      const x0 = extrair([txt0]);\n      if (!x0.placas.length && !x0.cpfs.length && !/e-?mail|telefone|endere[cç]o/i.test(txt0)\n          && /\\b(ele|ela|dele|dela|esse|essa|desse|dessa|este|esta|o mesmo|a mesma|aquele|aquela)\\b/i.test(txt0)\n          && !/\\b(outro|outra|novo|nova|diferente)\\b/i.test(txt0)) {\n        acao = 'consultar'; intencao = /boleto|segunda via|2[ªa] via/i.test(txt0) ? 'boleto' : 'situacao';\n        p.ref_consulta = prep.padrao; if (/\\b(ativ|reativ|liber)/i.test(txt0)) p.objetivo = 'ativar';\n        p.resposta = null; faltando = null; motivo = 'associado_padrao';\n      }\n    }\n    let consulta = null; let extras = [];\n    if (acao === 'consultar') {\n      if (!['boleto', 'situacao'].includes(intencao)) { acao = 'humano'; motivo = 'intencao_incoerente'; }\n      else {\n        const textos = cods.map(c => prep.msgs[c].texto || '');\n        // MUDANÇA 3: em confirmação de nome, não soma o texto antigo\n        if (t && t.aberto && t.faltando !== 'confirmacao') textos.unshift(...(t.textos || []));\n        const x = extrair(textos);\n        const cpfsOk = x.cpfs.filter(cpfOk), cpfsRuins = x.cpfs.filter(c => !cpfOk(c));\n        const ids = [...x.placas.map(v => ({ type: 'plate', value: v })), ...cpfsOk.map(v => ({ type: 'cpf', value: v }))];\n        const goal = p.objetivo === 'ativar' ? { goal: 'activate' } : {};\n        let nomeOk = ids.length === 1 ? nomeNoTexto(p.associado, textos) : null;\n        // segundo pedido na mesma mensagem, sem placa/CPF (ex.: \"e a situacao do Fulano\", \"e a situacao do outro associado\"), detectado pelo texto\n        let segundo = null;\n        if (ids.length >= 1) {\n          const cl0 = textos.join('\\n').split(/[\\n,;.]+|\\s+e\\s+(?=[a-zà-ú])/i).map(s => s.trim()).filter(Boolean);\n          const rxI = new RegExp(RE_PLACA.source + '|' + RE_CPF.source, 'i');\n          const rxP2 = /boleto|segunda via|situa[cç]|ativ|d[eé]bito/i;\n          const iA0 = cl0.findIndex(s => rxI.test(s) && rxP2.test(s));\n          if (iA0 >= 0) for (let j = 0; j < cl0.length && !segundo; j++) {\n            const s = cl0[j];\n            if (j === iA0 || rxI.test(s) || !rxP2.test(s) || /\\b(dele|dela|mesmo|mesma)\\b|tamb[eé]m/i.test(s)) continue;\n            const prox = cl0[j + 1] || '';\n            const alfa = /^[A-Za-zÀ-ú]+(\\s+[A-Za-zÀ-ú]+){1,5}$/.test(prox) && !rxP2.test(prox) && !rxI.test(prox);\n            const m = s.match(/\\bd[eoa]s?\\s+([A-ZÀ-Ú][a-zà-ú]+(?:\\s+[A-ZÀ-Ú][a-zà-ú]+)*)\\s*$/);\n            const nome = alfa ? prox : (m ? m[1] : null);\n            segundo = { nome, intencao: /boleto|segunda via/i.test(s) ? 'boleto' : 'situacao' };\n          }\n        }\n        if (segundo) {\n          const pn0 = segundo.nome ? segundo.nome.trim().split(/\\s+/)[0] : '';\n          const pn1 = pn0 ? pn0.charAt(0).toUpperCase() + pn0.slice(1).toLowerCase() : '';\n          nomeOk = null;\n          extrasPedir.push({ intencao: segundo.intencao,\n            resposta: pn1 ? 'E o ' + pn1 + ': me passa a placa ou o CPF dele para eu consultar?' : 'E o outro associado: me passa a placa ou o CPF dele para eu consultar?' });\n        }\n        if (nomeOk && !segundo) {\n          const cl = textos.join('\\n').split(/[\\n,;.]+|\\s+e\\s+(?=[a-zà-ú])/i).map(s => s.trim()).filter(Boolean);\n          const rxId = new RegExp(RE_PLACA.source + '|' + RE_CPF.source, 'i');\n          const rxPed = /boleto|segunda via|situa|verific|consult|ativ|d[eé]bito|valor/i;\n          const toks = nrm(nomeOk).split(/\\s+/).filter(w => w.length >= 3);\n          const iA = cl.findIndex(s => rxId.test(s));\n          const iB = cl.findIndex(s => { const n = ' ' + nrm(s) + ' '; return toks.length && toks.every(w => n.includes(w)); });\n          if (iA >= 0 && iB >= 0 && iA !== iB && rxPed.test(cl[iA]) && [iB - 1, iB].some(i => i !== iA && i >= 0 && rxPed.test(cl[i]))) {\n            const pn = nomeOk.trim().split(/\\s+/)[0];\n            const cx = [iB - 1, iB].find(i => i !== iA && i >= 0 && rxPed.test(cl[i]));\n            nomeOk = null;\n            extrasPedir.push({ intencao: /boleto|segunda via/i.test(cl[cx]) ? 'boleto' : 'situacao',\n              resposta: 'E o ' + pn + ': me passa a placa ou o CPF dele para eu consultar?' });\n          }\n        }\n        const mk = i => ({ type: i.type, value: i.value, informed_name: nomeOk, ...goal });\n        const ref = (p.ref_consulta && prep.lookups) ? prep.lookups[p.ref_consulta] : null;\n        if (ids.length >= 1 && ids.length <= 3) { consulta = mk(ids[0]); extras = ids.slice(1).map(mk); }\n        else if (ids.length === 0 && ref && ref.faixa && ref.faixa !== 'recente'\n                 && !(t && t.faltando === 'confirmar_associado')\n                 && !(String(ref.name || '').trim().split(/\\s+/)[0].length >= 3 && nrm(textos.join(' ')).includes(nrm(String(ref.name).trim().split(/\\s+/)[0]).trim()))) {\n          // consulta antiga demais para presumir o associado: pergunta em vez de usar o dado antigo\n          const pn = String(ref.name || '').trim().split(/\\s+/)[0];\n          acao = 'pedir_dados'; motivo = 'associado_incerto'; faltando = ref.faixa === 'confirmar' ? 'confirmar_associado' : 'associado';\n          if (!p.resposta || /^\\s*$/.test(String(p.resposta))) {\n            respostaFixa = ref.faixa === 'confirmar'\n              ? ('Esse pedido é ' + (pn ? 'do ' + pn + ' que consultei há pouco' : 'do associado que consultei há pouco') + ' ou de outro associado?')\n              : 'Qual é o associado? Me passe a placa ou o CPF.';\n          }\n        }\n        else if (ids.length === 0 && ref) consulta = { type: ref.type, value: ref.value, informed_name: null, from_ref: true, ...goal };\n        else if (ids.length === 0) {\n          acao = 'pedir_dados'; motivo = 'consulta_sem_id'; faltando = 'identificador';\n          const tentouPlaca = /\\b[A-Za-z]{3}-?\\d{2,4}\\b/.test(textos.join(' '));\n          respostaFixa = cpfsRuins.length ? 'Esse CPF não parece válido. Pode conferir os números e enviar de novo?'\n            : (tentouPlaca ? 'Não reconheci essa placa. A placa tem 3 letras seguidas de 4 caracteres. Pode conferir?'\n            : 'Para consultar, informe a placa ou o CPF do associado.');\n        }\n        else { acao = 'humano'; motivo = 'dado_ambiguo'; }\n      }\n    }\n    if (acao === 'cancelar_pedido') {\n      // so cancela pedido ABERTO do mesmo grupo (o contexto so traz tickets do grupo); senao a equipe decide\n      if (!t || !['awaiting_data', 'awaiting_inspection', 'awaiting_human', 'new'].includes(t.estado)) { acao = 'humano'; motivo = 'cancelar_sem_pedido'; if (!intencao) intencao = 'outro'; }\n    }\n    if (acao === 'complemento' && !tid) { acao = 'humano'; motivo = 'complemento_sem_ticket'; }\n    let resumo = null;\n    const cadastro = acao === 'abrir_cadastro' || (acao === 'complemento' && t && t.destino === 'registration');\n    if (cadastro) {\n      const textos = cods.map(c => prep.msgs[c].texto || '');\n      if (acao === 'abrir_cadastro' && t && t.aberto) textos.unshift(...(t.textos || []));\n      const x = extrair(textos);\n      const tipo = TIPOS[p.alteracao] ? p.alteracao : null;\n      const obs = limpa(p.obs, 200) || null;\n      const ultimoTxt = prep.msgs[cods[cods.length - 1]].texto || '';\n      if ([x.emails, x.cpfs, x.placas, x.tels].some(a => a.length > 1)) { acao = 'humano'; motivo = 'dado_ambiguo'; }\n      else if (acao === 'abrir_cadastro') {\n        const temId = x.placas.length === 1 || x.cpfs.length === 1;\n        const valorOk = tipo === 'email' ? x.emails.length === 1 : tipo === 'telefone' ? x.tels.length === 1 : !!obs;\n        if (!temId || !tipo || !valorOk) { acao = 'humano'; motivo = 'campos_faltando'; }\n        else if (x.emails[0] && tipo === 'email' && SUSP(x.emails[0].split('@')[1]) && !CONFIRMA.test(ultimoTxt)) { acao = 'humano'; motivo = 'email_suspeito'; }\n      }\n      if (acao === 'abrir_cadastro' || acao === 'complemento') {\n        resumo = { associado: limpa(p.associado, 80) || null, placa: x.placas[0] || null, cpf: x.cpfs[0] ? fmtCpf(x.cpfs[0]) : null,\n          alteracao: tipo ? TIPOS[tipo] : null,\n          rotulo_valor: tipo === 'email' ? 'Novo e-mail' : tipo === 'telefone' ? 'Novo telefone' : null,\n          valor: tipo === 'email' ? (x.emails[0] || null) : tipo === 'telefone' ? (x.tels[0] ? fmtTel(x.tels[0]) : null) : null,\n          obs };\n      }\n    }\n    if (acao === 'enviar_revistoria') {\n      const temMidia = cods.some(c => ['image', 'video'].includes(prep.msgs[c].tipo));\n      if (!t || t.estado !== 'awaiting_inspection') { acao = 'humano'; motivo = 'revistoria_sem_pedido'; }\n      else if (!temMidia && !p.codigo_dia) { acao = 'humano'; motivo = 'revistoria_sem_midia'; }\n      else { resumo = { codigo_dia: limpa(p.codigo_dia, 40) || null }; }\n    }\n    const tema = TEMAS[p.tema];\n    if (acao === 'humano' && tema) {\n      if (tema.acao) { acao = tema.acao; motivo = 'tema_' + p.tema; }\n      else { motivo = 'tema_' + p.tema; respostaFixa = tema.texto; }\n      if (tema.acao) respostaFixa = tema.texto;\n    }\n    if (acao === 'humano' && !intencao) intencao = 'outro';\n    if (acao === 'pedir_dados' && !intencao) intencao = 'outro';\n    montar(cods, { acao, motivo, intencao, ticket_id: tid, faltando,\n      resposta: ((acao === 'humano' && p.acao !== 'humano') ? null : p.resposta) || respostaFixa,  // IA primeiro; texto fixo so se a IA nao respondeu\n      resumo, consulta, saudacao_junto: !!p.saudacao_junto, resumo_equipe: p.resumo_equipe });\n    for (const ep of extrasPedir) montar(cods, { acao: 'pedir_dados', motivo: 'segundo_associado_sem_dado', intencao: ep.intencao, ticket_id: null,\n      faltando: 'identificador', resposta: ep.resposta, resumo: null, consulta: null, saudacao_junto: false });\n    for (const ex of extras) montar(cods, { acao: 'consultar', motivo: null, intencao, ticket_id: null, faltando: null,\n      resposta: null, resumo: null, consulta: ex, saudacao_junto: false });\n  }\n  const sobra = prep.novas.filter(c => !usados.has(c));\n  if (sobra.length) montar(sobra, { acao: 'humano', intencao: 'outro', motivo: dec ? 'sem_cobertura' : ('ia_falhou' + (erro ? ': ' + erro : '')), resposta: null });\n  if (!out.length) montar(prep.novas, { acao: 'ignorar', motivo: 'sem_decisao', resposta: null });\n  return out;\n}\n\nconst final = [];\nfor (let i = 0; i < preps.length; i++) {\n  final.push(...processar(preps[i].json, lotes[i].json, resps[i]?.json || {}));\n}\nreturn final.map(j => ({ json: j }));\n"
+      },
+      "id": "a8d19160-1120-4eb1-928c-7018cb157260",
+      "name": "Validar decisões",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -1168,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "5a51445f-9dfe-5e4c-9ca1-265b9a60c4f5",
+                    "leftValue": "={{ $json.mode }}",
+                    "rightValue": "shadow",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "sombra"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "ab3f07d0-8336-5448-b9bb-9aa77fd9f836",
+                    "leftValue": "={{ $json.mode }}",
+                    "rightValue": "active",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ativo"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "none"
+        }
+      },
+      "id": "c3210435-2c0b-48d3-a0d2-d4f87114cbc4",
+      "name": "Modo do grupo",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        -944,
+        528
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT count(enqueue_outbox(\n  p_company := (d->>'company_id')::bigint, p_destination_jid := d->>'jid_origem', p_type := 'reply', p_text := d->>'reply',\n  p_key := 'batch:' || (d->>'batch_id') || ':' || (d->>'position') || ':reply', p_mode := 'shadow',\n  p_group := (d->>'group_id')::bigint, p_ticket := NULL, p_batch := (d->>'batch_id')::bigint,\n  p_quote := NULLIF(d->>'quote_wa_id', '')))::int AS simulated\nFROM jsonb_array_elements($1::jsonb) d WHERE NULLIF(d->>'reply', '') IS NOT NULL;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($input.all().map(i => i.json))] }}"
+        }
+      },
+      "id": "8ef771b1-b89f-49bc-92b0-80d1ae093e92",
+      "name": "Simular respostas na outbox (sombra)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -640,
+        432
+      ],
+      "executeOnce": true,
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "d6afa900-7929-4ab3-93a9-2a7d96ef9abe",
+      "name": "Para cada decisão",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        -544,
+        496
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "f8edcab0-34bf-509e-b3fb-326ec46b1527",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "saudacao",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "saudação"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "eb117a97-a714-53bd-b364-9ce8ec5c94d8",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "pedir_dados",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "pedir dados"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "22340b1b-0500-5e78-a7fd-543ac4b66336",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "abrir_cadastro",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "abrir cadastro"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "d449e038-8e5b-5a97-ba20-e10728ab2d6a",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "complemento",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "complemento"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "dc29c988-b991-5b0e-8885-4e5b6d9fed6b",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "humano",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "humano"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "0baf3917-8e37-507d-b50f-72d869cd22ef",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "consultar",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "consultar"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "924f92ea-f0b2-5f61-a9b4-707101cd2016",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "enviar_revistoria",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "enviar revistoria"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "c0a1c0a1-cafe-4bee-9bad-000000000001",
+                    "leftValue": "={{ $json.action }}",
+                    "rightValue": "cancelar_pedido",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "cancelar pedido"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "ignorar"
+        }
+      },
+      "id": "a6861f55-0df3-453b-9017-75fda2e3e65f",
+      "name": "Qual ação?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        -416,
+        1008
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\nms AS (SELECT x::bigint AS id FROM p, jsonb_array_elements_text(p.d->'message_ids') x),\nupd AS (\n  UPDATE tickets t SET missing = p.d->>'missing'\n  FROM p\n  WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = NULLIF(p.d->>'ticket_id','')::bigint AND t.state = 'awaiting_data'\n  RETURNING t.id),\nins AS (\n  INSERT INTO tickets (company_id, group_id, batch_id, participant_id, position, intent, state, missing, destination)\n  SELECT (p.d->>'company_id')::bigint, (p.d->>'group_id')::bigint, (p.d->>'batch_id')::bigint, (p.d->>'participant_id')::bigint,\n         (p.d->>'position')::int, COALESCE(NULLIF(p.d->>'intent',''), 'other'), 'awaiting_data', p.d->>'missing',\n         CASE WHEN p.d->>'intent' = 'registration_change' THEN 'registration' ELSE 'collections' END\n  FROM p WHERE NOT EXISTS (SELECT 1 FROM upd)\n  ON CONFLICT (company_id, batch_id, position) DO NOTHING\n  RETURNING id),\ntk AS (\n  SELECT id, false AS is_new FROM upd\n  UNION ALL SELECT id, true FROM ins\n  UNION ALL SELECT t.id, false FROM tickets t, p\n   WHERE NOT EXISTS (SELECT 1 FROM upd) AND NOT EXISTS (SELECT 1 FROM ins)\n     AND t.company_id = (p.d->>'company_id')::bigint AND t.batch_id = (p.d->>'batch_id')::bigint AND t.position = (p.d->>'position')::int),\nlinks AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT (p.d->>'company_id')::bigint, tk.id, ms.id, CASE WHEN tk.is_new THEN 'opening' ELSE 'ai' END\n  FROM tk CROSS JOIN ms CROSS JOIN p\n  ON CONFLICT DO NOTHING RETURNING 1),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, batch_id, link_type, detail)\n  SELECT (p.d->>'company_id')::bigint, i.id, 'opening', 'member', (p.d->>'batch_id')::bigint, 'ai', jsonb_build_object('reason', p.d->>'reason')\n  FROM ins i CROSS JOIN p RETURNING 1)\nSELECT (SELECT id FROM tk LIMIT 1) AS ticket_id, p.d AS d FROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "f377a1f5-5cb7-43d6-8e97-ceeecb095db9",
+      "name": "Gravar: pedir dados",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        480,
+        672
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\nms AS (SELECT x::bigint AS id FROM p, jsonb_array_elements_text(p.d->'message_ids') x),\nupd AS (\n  UPDATE tickets t SET state = 'new', destination = 'registration', intent = 'registration_change', missing = NULL\n  FROM p\n  WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = NULLIF(p.d->>'ticket_id','')::bigint AND t.state = 'awaiting_data'\n  RETURNING t.id),\nins AS (\n  INSERT INTO tickets (company_id, group_id, batch_id, participant_id, position, intent, state, destination)\n  SELECT (p.d->>'company_id')::bigint, (p.d->>'group_id')::bigint, (p.d->>'batch_id')::bigint, (p.d->>'participant_id')::bigint,\n         (p.d->>'position')::int, 'registration_change', 'new', 'registration'\n  FROM p WHERE NOT EXISTS (SELECT 1 FROM upd)\n  ON CONFLICT (company_id, batch_id, position) DO NOTHING\n  RETURNING id),\ntk AS (\n  SELECT id, false AS is_new FROM upd\n  UNION ALL SELECT id, true FROM ins\n  UNION ALL SELECT t.id, false FROM tickets t, p\n   WHERE NOT EXISTS (SELECT 1 FROM upd) AND NOT EXISTS (SELECT 1 FROM ins)\n     AND t.company_id = (p.d->>'company_id')::bigint AND t.batch_id = (p.d->>'batch_id')::bigint AND t.position = (p.d->>'position')::int),\nlinks AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT (p.d->>'company_id')::bigint, tk.id, ms.id, CASE WHEN tk.is_new THEN 'opening' ELSE 'ai' END\n  FROM tk CROSS JOIN ms CROSS JOIN p\n  ON CONFLICT DO NOTHING RETURNING 1),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, batch_id, link_type, detail)\n  SELECT (p.d->>'company_id')::bigint, i.id, 'opening', 'member', (p.d->>'batch_id')::bigint, 'ai', p.d->'summary'\n  FROM ins i CROSS JOIN p RETURNING 1)\nSELECT (SELECT id FROM tk LIMIT 1) AS ticket_id, p.d AS d FROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "286f04d0-78dd-4d7e-bdfd-9ee67d4eb6d0",
+      "name": "Gravar: abrir cadastro",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        32,
+        816
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\nms AS (SELECT x::bigint AS id FROM p, jsonb_array_elements_text(p.d->'message_ids') x),\norig AS (\n  SELECT t.id, t.destination, t.state FROM tickets t, p\n  WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = NULLIF(p.d->>'ticket_id','')::bigint\n    AND t.group_id = (p.d->>'group_id')::bigint),\nreopen AS (\n  UPDATE tickets t SET state = 'new'\n  FROM p, orig o\n  WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = o.id AND o.destination = 'collections' AND o.state <> 'new'\n  RETURNING t.id),\nins AS (\n  INSERT INTO tickets (company_id, group_id, batch_id, participant_id, position, intent, state, destination, origin_ticket_id)\n  SELECT (p.d->>'company_id')::bigint, (p.d->>'group_id')::bigint, (p.d->>'batch_id')::bigint, (p.d->>'participant_id')::bigint,\n         (p.d->>'position')::int, 'registration_change', 'new', 'registration', o.id\n  FROM p, orig o WHERE o.destination = 'registration'\n  ON CONFLICT (company_id, batch_id, position) DO NOTHING\n  RETURNING id),\ntk AS (\n  SELECT o.id, false AS is_new FROM orig o WHERE o.destination = 'collections'\n  UNION ALL SELECT id, true FROM ins\n  UNION ALL SELECT t.id, false FROM tickets t, p\n   WHERE NOT EXISTS (SELECT 1 FROM ins) AND (SELECT destination FROM orig) = 'registration'\n     AND t.company_id = (p.d->>'company_id')::bigint AND t.batch_id = (p.d->>'batch_id')::bigint AND t.position = (p.d->>'position')::int),\nlinks AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT (p.d->>'company_id')::bigint, tk.id, ms.id, CASE WHEN tk.is_new THEN 'opening' ELSE 'ai' END\n  FROM tk CROSS JOIN ms CROSS JOIN p\n  ON CONFLICT DO NOTHING RETURNING 1),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, message_id, batch_id, link_type, detail)\n  SELECT (p.d->>'company_id')::bigint, tk.id, CASE WHEN tk.is_new THEN 'opening' ELSE 'complement' END, 'member', ms.id,\n         (p.d->>'batch_id')::bigint, 'ai', jsonb_build_object('summary', p.d->'summary')\n  FROM tk CROSS JOIN ms CROSS JOIN p\n  WHERE tk.id IN (SELECT id FROM reopen) OR tk.is_new RETURNING 1)\nSELECT (SELECT id FROM tk LIMIT 1) AS ticket_id,\n       EXISTS (SELECT 1 FROM orig WHERE destination = 'registration') AS is_registration,\n       EXISTS (SELECT 1 FROM orig) AS found, p.d AS d\nFROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "fb1fb9df-83e9-4814-b4ca-2a3a5493a6d6",
+      "name": "Gravar: complemento",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -192,
+        1040
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\nms AS (SELECT x::bigint AS id FROM p, jsonb_array_elements_text(p.d->'message_ids') x),\nupd AS (\n  UPDATE tickets t SET state = 'awaiting_human', human_reason = (CASE WHEN p.d->>'reason' IN ('nao_encontrado','sem_boleto','inativo','novo_contrato','divergencia_nome','erro_sga','erro_codigo_dia','ai_decided','consulta_humano','send_failed','no_registration_group','inspection_upload_failed') THEN p.d->>'reason' WHEN p.d->>'reason' = 'tema_novo_contrato' THEN 'novo_contrato' WHEN p.d->>'reason' LIKE 'tema_%' THEN 'consulta_humano' ELSE 'ai_decided' END)\n  FROM p\n  WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = NULLIF(p.d->>'ticket_id','')::bigint\n  RETURNING t.id),\nins AS (\n  INSERT INTO tickets (company_id, group_id, batch_id, participant_id, position, intent, state, human_reason, destination)\n  SELECT (p.d->>'company_id')::bigint, (p.d->>'group_id')::bigint, (p.d->>'batch_id')::bigint, (p.d->>'participant_id')::bigint,\n         (p.d->>'position')::int, COALESCE(NULLIF(p.d->>'intent',''), 'other'), 'awaiting_human',\n         (CASE WHEN p.d->>'reason' IN ('nao_encontrado','sem_boleto','inativo','novo_contrato','divergencia_nome','erro_sga','erro_codigo_dia','ai_decided','consulta_humano','send_failed','no_registration_group','inspection_upload_failed') THEN p.d->>'reason' WHEN p.d->>'reason' = 'tema_novo_contrato' THEN 'novo_contrato' WHEN p.d->>'reason' LIKE 'tema_%' THEN 'consulta_humano' ELSE 'ai_decided' END),\n         CASE WHEN p.d->>'intent' = 'registration_change' THEN 'registration' ELSE 'collections' END\n  FROM p WHERE NOT EXISTS (SELECT 1 FROM upd)\n  ON CONFLICT (company_id, batch_id, position) DO NOTHING\n  RETURNING id),\ntk AS (\n  SELECT id, false AS is_new FROM upd\n  UNION ALL SELECT id, true FROM ins\n  UNION ALL SELECT t.id, false FROM tickets t, p\n   WHERE NOT EXISTS (SELECT 1 FROM upd) AND NOT EXISTS (SELECT 1 FROM ins)\n     AND t.company_id = (p.d->>'company_id')::bigint AND t.batch_id = (p.d->>'batch_id')::bigint AND t.position = (p.d->>'position')::int),\nlinks AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT (p.d->>'company_id')::bigint, tk.id, ms.id, CASE WHEN tk.is_new THEN 'opening' ELSE 'ai' END\n  FROM tk CROSS JOIN ms CROSS JOIN p\n  ON CONFLICT DO NOTHING RETURNING 1),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, batch_id, link_type, detail)\n  SELECT (p.d->>'company_id')::bigint, i.id, 'opening', 'member', (p.d->>'batch_id')::bigint, 'ai', jsonb_build_object('reason', p.d->>'reason')\n  FROM ins i CROSS JOIN p RETURNING 1),\nsug AS (\n  INSERT INTO ticket_suggestions (company_id, ticket_id, model, suggested_intent, suggested_reply)\n  SELECT (p.d->>'company_id')::bigint, tk.id, COALESCE(NULLIF(p.d->>'model',''), 'unknown'), NULLIF(p.d->>'intent',''), NULLIF(p.d->>'reply','')\n  FROM tk CROSS JOIN p WHERE NOT EXISTS (\n    SELECT 1 FROM ticket_suggestions s WHERE s.company_id = (p.d->>'company_id')::bigint AND s.ticket_id = tk.id\n      AND s.suggested_reply IS NOT DISTINCT FROM NULLIF(p.d->>'reply','') AND s.created_at > now() - interval '1 hour')\n  RETURNING 1)\nSELECT (SELECT id FROM tk LIMIT 1) AS ticket_id, p.d AS d FROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "489c807e-bf25-474d-a59b-2c8d16415f52",
+      "name": "Gravar: humano (IA só sugere)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        480,
+        1200
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\nms AS (SELECT x::bigint AS id FROM p, jsonb_array_elements_text(p.d->'message_ids') x),\nc AS (SELECT COALESCE(p.d->'lookup', '{}'::jsonb) AS c, NULLIF(p.d->'lookup'->>'value','') AS value FROM p),\nreq AS (\n  SELECT split_part(COALESCE(NULLIF(trim(pa.display_name), ''), 'consultor'), ' ', 1) AS name\n  FROM participants pa, p WHERE pa.company_id = (p.d->>'company_id')::bigint AND pa.id = (p.d->>'participant_id')::bigint),\nident AS (\n  SELECT CASE WHEN NULLIF($2::text, '') IS NULL OR c.value IS NULL THEN NULL ELSE c.c->>'type' END AS id_type,\n         right(c.value, 4) AS id_last,\n         CASE WHEN NULLIF($2::text, '') IS NULL OR c.value IS NULL THEN NULL\n              ELSE encode(hmac((p.d->>'company_id') || ':' || (c.c->>'type') || ':' || c.value, $2::text, 'sha256'), 'hex') END AS id_hmac\n  FROM p, c),\ndup AS (\n  SELECT t.id FROM tickets t, p, c\n  WHERE c.value IS NOT NULL AND t.company_id = (p.d->>'company_id')::bigint AND t.group_id = (p.d->>'group_id')::bigint\n    AND t.state IN ('querying','awaiting_sga') AND t.sga_lookup->>'value' = c.value\n    AND NOT (t.batch_id = (p.d->>'batch_id')::bigint AND t.position = (p.d->>'position')::int)   -- reexecução do mesmo lote não é duplicata\n  LIMIT 1),\nupd AS (\n  UPDATE tickets t SET state = 'querying', intent = p.d->>'intent', destination = 'collections', missing = NULL,\n    attempts = 0, first_attempt_at = now(), next_attempt_at = NULL,\n    identifier_type = CASE WHEN i.id_hmac IS NOT NULL THEN i.id_type END,\n    identifier_last = CASE WHEN i.id_hmac IS NOT NULL THEN i.id_last END,\n    identifier_hmac = i.id_hmac,\n    sga_lookup = c.c || jsonb_build_object(\n      'divergences', COALESCE((t.sga_lookup->>'divergences')::int, 0),\n      'informed_name', COALESCE(c.c->>'informed_name', t.sga_lookup->>'informed_name'),\n      'quote_wa_id', p.d->>'quote_wa_id',\n      'greeting_together', COALESCE((p.d->>'greeting_together')::boolean, false),\n      'requester', (SELECT name FROM req))\n  FROM p, c, ident i\n  WHERE c.value IS NOT NULL AND t.company_id = (p.d->>'company_id')::bigint AND t.id = NULLIF(p.d->>'ticket_id','')::bigint\n    AND t.state = 'awaiting_data' AND NOT EXISTS (SELECT 1 FROM dup)\n  RETURNING t.id),\nins AS (\n  INSERT INTO tickets (company_id, group_id, batch_id, participant_id, position, intent, state, destination, sga_lookup,\n                       attempts, first_attempt_at, identifier_type, identifier_last, identifier_hmac)\n  SELECT (p.d->>'company_id')::bigint, (p.d->>'group_id')::bigint, (p.d->>'batch_id')::bigint, (p.d->>'participant_id')::bigint,\n         (p.d->>'position')::int, p.d->>'intent', 'querying', 'collections',\n         c.c || jsonb_build_object('quote_wa_id', p.d->>'quote_wa_id',\n                                   'greeting_together', COALESCE((p.d->>'greeting_together')::boolean, false),\n                                   'requester', (SELECT name FROM req)),\n         0, now(),\n         CASE WHEN i.id_hmac IS NOT NULL THEN i.id_type END, CASE WHEN i.id_hmac IS NOT NULL THEN i.id_last END, i.id_hmac\n  FROM p, c, ident i\n  WHERE c.value IS NOT NULL AND NOT EXISTS (SELECT 1 FROM upd) AND NOT EXISTS (SELECT 1 FROM dup)\n  ON CONFLICT (company_id, batch_id, position) DO NOTHING\n  RETURNING id),\ntk AS (\n  SELECT id, false AS is_new FROM upd\n  UNION ALL SELECT id, true FROM ins\n  UNION ALL SELECT id, false FROM dup\n  UNION ALL SELECT t.id, false FROM tickets t, p\n   WHERE NOT EXISTS (SELECT 1 FROM upd) AND NOT EXISTS (SELECT 1 FROM ins)\n     AND t.company_id = (p.d->>'company_id')::bigint AND t.batch_id = (p.d->>'batch_id')::bigint AND t.position = (p.d->>'position')::int),\nlinks AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT (p.d->>'company_id')::bigint, tk.id, ms.id, CASE WHEN tk.is_new THEN 'opening' ELSE 'ai' END\n  FROM tk CROSS JOIN ms CROSS JOIN p\n  ON CONFLICT DO NOTHING RETURNING 1),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, batch_id, link_type)\n  SELECT (p.d->>'company_id')::bigint, i.id, 'opening', 'member', (p.d->>'batch_id')::bigint, 'ai'\n  FROM ins i CROSS JOIN p RETURNING 1)\nSELECT (SELECT id FROM tk LIMIT 1) AS ticket_id,\n       (SELECT id FROM dup) AS duplicate_ticket_id,\n       CASE WHEN EXISTS (SELECT 1 FROM dup) THEN 'Seu pedido segue na fila e será respondido assim que o sistema normalizar.' END AS dup_reply,\n       p.d AS d\nFROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json), $env.IDENTIFIER_HMAC_KEY ?? ''] }}"
+        }
+      },
+      "id": "52314e48-dee7-4bc6-8c85-69637b2c4b52",
+      "name": "Gravar: consulta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -192,
+        1440
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {},
+      "id": "495e1d9f-89da-4907-845a-2ed5620a4bb8",
+      "name": "Ignorar (agradecimento, ok, conversa)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        -192,
+        1632
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b1c6d1b3-ce0e-57e0-afd2-26f9897f0c20",
+              "leftValue": "={{ !!($json.d ?? $json).reply }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "ea7f6e8a-eb4f-4c59-9e74-c3460891e89e",
+      "name": "Tem resposta para o consultor?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        704,
+        992
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := 'reply', p_text := $3::text,\n  p_key := $4::text, p_mode := $5::text, p_group := $6::bigint, p_ticket := NULLIF($7::text, '')::bigint,\n  p_batch := $8::bigint, p_quote := NULLIF($9::text, '')) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [($json.d ?? $json).company_id, ($json.d ?? $json).jid_origem, ($json.d ?? $json).reply, 'batch:' + ($json.d ?? $json).batch_id + ':' + ($json.d ?? $json).position + ':reply', ($json.d ?? $json).mode, ($json.d ?? $json).group_id, $json.ticket_id ?? '', ($json.d ?? $json).batch_id, ($json.d ?? $json).quote_wa_id ?? ''] }}"
+        }
+      },
+      "id": "7c8b5eaa-8170-4c20-808a-c3420c8697d2",
+      "name": "Enfileirar resposta ao consultor",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        928,
+        992
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "e8kAHkmtfQf5T7cz",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/e8kAHkmtfQf5T7cz",
+          "cachedResultName": "12 - Alteracao de cadastro"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_id": "={{ $json.ticket_id }}",
+            "company_id": "={{ $json.d.company_id }}",
+            "summary": "={{ $json.d.summary }}",
+            "reply": "={{ $json.d.reply ?? '' }}",
+            "quote_wa_id": "={{ $json.d.quote_wa_id ?? '' }}",
+            "mode": "={{ $json.d.mode }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "ticket_id",
+              "displayName": "ticket_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "company_id",
+              "displayName": "company_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "summary",
+              "displayName": "summary",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "reply",
+              "displayName": "reply",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "quote_wa_id",
+              "displayName": "quote_wa_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            },
+            {
+              "id": "mode",
+              "displayName": "mode",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string"
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "57bf1548-aa7c-4c29-a8eb-27c633dac0fe",
+      "name": "Alteração de cadastro (fluxo 12)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        256,
+        816
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "b24bece5-aeac-5708-9d2f-6b07b81efc84",
+              "leftValue": "={{ $json.is_registration }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2d407972-2d3b-4be9-b40a-b1f6363b5484",
+      "name": "Complemento de cadastro?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        32,
+        1040
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a038a181-60bf-5b81-a306-72fba16f7b9c",
+              "leftValue": "={{ $json.duplicate_ticket_id ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "399c129d-d752-4361-b5e4-6c9296068e70",
+      "name": "Consulta duplicada?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        32,
+        1440
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := 'reply', p_text := $3::text,\n  p_key := $4::text, p_mode := $5::text, p_group := $6::bigint, p_ticket := NULLIF($7::text, '')::bigint,\n  p_batch := $8::bigint, p_quote := NULLIF($9::text, '')) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.d.company_id, $json.d.jid_origem, $json.dup_reply, 'batch:' + $json.d.batch_id + ':' + $json.d.position + ':dup', $json.d.mode, $json.d.group_id, $json.duplicate_ticket_id, $json.d.batch_id, $json.d.quote_wa_id ?? ''] }}"
+        }
+      },
+      "id": "3d2f9f02-6b52-48c6-966d-c7349d22c9b1",
+      "name": "Enfileirar aviso de fila (duplicada)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        256,
+        1344
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "w4p5PhrMAZmgNoMa",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/w4p5PhrMAZmgNoMa",
+          "cachedResultName": "11 - Responder consulta"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_id": "={{ $json.ticket_id }}"
+          },
+          "matchingColumns": [
+            "ticket_id"
+          ],
+          "schema": [
+            {
+              "id": "ticket_id",
+              "displayName": "ticket_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": false
+        }
+      },
+      "id": "f0b3ce0f-16db-4a9a-bd56-6031e5612fb3",
+      "name": "Responder consulta (fluxo 11)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        256,
+        1536
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT complete_batch($1::bigint, $2::jsonb);",
+        "options": {
+          "queryReplacement": "={{ [$('Carregar lote').first().json.batch_id, JSON.stringify($('Validar decisões').all().map(i => { const d = i.json; return { position: d.position, action: d.action, intent: d.intent, ticket_id: d.ticket_id, missing: d.missing, reason: d.reason, reply: d.reply, message_ids: d.message_ids, has_lookup: !!d.lookup }; }))] }}"
+        }
+      },
+      "id": "fd13eb53-47e2-4652-a08a-54cbb0afea6e",
+      "name": "Concluir lote",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -112,
+        528
+      ],
+      "executeOnce": true,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\nms AS (SELECT x::bigint AS id FROM p, jsonb_array_elements_text(p.d->'message_ids') x),\ntk AS (\n  SELECT t.id FROM tickets t, p\n  WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = NULLIF(p.d->>'ticket_id','')::bigint\n    AND t.group_id = (p.d->>'group_id')::bigint AND t.state = 'awaiting_inspection'),\nlinks AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT (p.d->>'company_id')::bigint, tk.id, ms.id, 'ai' FROM tk CROSS JOIN ms CROSS JOIN p\n  ON CONFLICT DO NOTHING RETURNING 1),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, message_id, batch_id, link_type, detail)\n  SELECT (p.d->>'company_id')::bigint, tk.id, 'complement', 'member', ms.id, (p.d->>'batch_id')::bigint, 'ai',\n         jsonb_strip_nulls(jsonb_build_object('inspection', true, 'inspection_code', NULLIF(p.d->'summary'->>'codigo_dia', '')))\n  FROM tk CROSS JOIN ms CROSS JOIN p\n  WHERE NOT EXISTS (SELECT 1 FROM ticket_events e WHERE e.company_id = (p.d->>'company_id')::bigint AND e.ticket_id = tk.id\n                      AND e.message_id = ms.id AND e.type = 'complement')\n  RETURNING 1),\nmedia AS (\n  SELECT m.id AS message_id, m.type AS media_kind FROM ms JOIN messages m ON m.id = ms.id\n  JOIN p ON m.company_id = (p.d->>'company_id')::bigint WHERE m.type IN ('image', 'video') AND EXISTS (SELECT 1 FROM tk))\nSELECT (SELECT id FROM tk) AS ticket_id, (p.d->>'company_id')::bigint AS company_id,\n       media.message_id, media.media_kind, p.d AS d\nFROM p LEFT JOIN media ON true;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "38296554-63b0-4a87-8e69-c26183608efa",
+      "name": "Gravar: mídia da revistoria",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -192,
+        1824
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "notes": "Vincula mensagens ao ticket em awaiting_inspection e registra o codigo do dia em ticket_events. Sempre devolve >=1 linha (LEFT JOIN) para o loop nao travar."
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "967b3b22-16ca-5778-a294-0562fdb4503b",
+              "leftValue": "={{ $json.message_id ?? \"\" }}",
+              "operator": {
+                "type": "string",
+                "operation": "notEmpty",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "501075c0-38d1-4e56-9306-a5e84fe07ab3",
+      "name": "Tem mídia para enviar?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        32,
+        1824
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "xu7gVHDyLco4LPPB",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/xu7gVHDyLco4LPPB",
+          "cachedResultName": "13 - Revistoria (upload)"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_id": "={{ $json.ticket_id }}",
+            "company_id": "={{ $json.company_id }}",
+            "message_id": "={{ $json.message_id }}"
+          },
+          "matchingColumns": [],
+          "schema": [
+            {
+              "id": "ticket_id",
+              "displayName": "ticket_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "company_id",
+              "displayName": "company_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            },
+            {
+              "id": "message_id",
+              "displayName": "message_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number"
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "94855baf-916f-4f9f-9d11-9f1f6a7c1d37",
+      "name": "Revistoria: upload (fluxo 13)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        256,
+        1824
+      ],
+      "onError": "continueRegularOutput",
+      "notes": "Uma execucao por midia. O 13 trata as proprias falhas (upload_failed + painel). onError=continue evita travar o loop do lote."
+    },
+    {
+      "parameters": {
+        "jsCode": "const g = $('Gravar: mídia da revistoria').first().json;\nreturn [{ json: { ticket_id: g.ticket_id, d: g.d } }];"
+      },
+      "id": "854d04f4-0548-46eb-9fed-d49ce2b6c90c",
+      "name": "Fechar revistoria (1 item)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        480,
+        1824
+      ],
+      "notes": "Junta as N execucoes de midia em 1 item para o loop (Para cada decisão) avancar uma vez so."
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\nms AS (SELECT x::bigint AS id FROM p, jsonb_array_elements_text(p.d->'message_ids') x),\nupd AS (\n  UPDATE tickets t SET state = 'cancelled', closed_at = now()\n  FROM p\n  WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = NULLIF(p.d->>'ticket_id','')::bigint\n    AND t.group_id = (p.d->>'group_id')::bigint\n    AND t.state IN ('new', 'awaiting_data', 'awaiting_inspection', 'awaiting_human')\n  RETURNING t.id, t.company_id),\nlinks AS (\n  INSERT INTO ticket_messages (company_id, ticket_id, message_id, link_type)\n  SELECT u.company_id, u.id, ms.id, 'ai' FROM upd u CROSS JOIN ms\n  ON CONFLICT DO NOTHING RETURNING 1),\nev AS (\n  INSERT INTO ticket_events (company_id, ticket_id, type, author, batch_id, link_type, state_to, detail)\n  SELECT u.company_id, u.id, 'state_change', 'member', (p.d->>'batch_id')::bigint, 'ai', 'cancelled',\n         jsonb_build_object('reason', 'cancelado_no_grupo', 'by_participant', (p.d->>'participant_id')::bigint)\n  FROM upd u CROSS JOIN p RETURNING 1)\nSELECT (SELECT id FROM upd LIMIT 1) AS ticket_id, p.d AS d FROM p;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "5c1ce1a0-0000-4000-8000-00000000ca7c",
+      "name": "Gravar: cancelar pedido",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        480,
+        1772
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\ng AS (SELECT wg.id, wg.group_jid FROM wa_groups wg, p\n      WHERE wg.company_id = (p.d->>'company_id')::bigint AND wg.active AND 'attendance' = ANY(wg.roles) ORDER BY wg.id LIMIT 1),\nmsgs AS (SELECT string_agg('- ' || left(COALESCE(m.text, m.caption, '[' || m.type || ']'), 400), E'\\n' ORDER BY m.message_timestamp, m.id) AS t\n         FROM messages m, p WHERE m.id IN (SELECT x::bigint FROM jsonb_array_elements_text(p.d->'message_ids') x)),\nwho AS (SELECT COALESCE(pa.display_name, '?') AS quem, COALESCE(wg.name, 'grupo') AS grupo\n        FROM p LEFT JOIN participants pa ON pa.id = (p.d->>'participant_id')::bigint LEFT JOIN wa_groups wg ON wg.id = (p.d->>'group_id')::bigint)\nSELECT CASE WHEN g.id IS NOT NULL AND (p.d->>'reason') IS DISTINCT FROM 'ia_falhou' THEN enqueue_outbox(\n         p_company := (p.d->>'company_id')::bigint, p_destination_jid := g.group_jid, p_type := 'registration_group_notice',\n         p_text := 'Pessoal, preciso de uma ajuda com um pedido.' || E'\\n' || 'Consultor: ' || who.quem || ' (' || who.grupo || ')' || E'\\n'\n                   || COALESCE('Resumo: ' || NULLIF(p.d->>'team_summary', '') || E'\\n', '') || 'Mensagens:' || E'\\n' || COALESCE(msgs.t, '-') || E'\\n'\n                   || 'Já avisei o consultor que estamos verificando.',\n         p_key := 'human_card:' || (p.d->>'batch_id') || ':' || (p.d->>'position'), p_mode := p.d->>'mode',\n         p_group := g.id, p_ticket := NULLIF($2::text, '')::bigint, p_batch := (p.d->>'batch_id')::bigint) END AS card_outbox_id,\n       NULLIF($2::text, '')::bigint AS ticket_id, p.d AS d\nFROM p LEFT JOIN g ON true CROSS JOIN msgs CROSS JOIN who;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.d ?? $json), $json.ticket_id ?? ''] }}"
+        }
+      },
+      "id": "5c1ce1a0-0000-4000-8000-0000000ca2d1",
+      "name": "Card para a equipe (resumo)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        740,
+        1340
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Carregar lote",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Carregar lote": {
+      "main": [
+        [
+          {
+            "node": "Montar contexto",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar contexto": {
+      "main": [
+        [
+          {
+            "node": "Preparar prompt",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar prompt": {
+      "main": [
+        [
+          {
+            "node": "Classificar com a IA",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Classificar com a IA": {
+      "main": [
+        [
+          {
+            "node": "Validar decisões",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Validar decisões": {
+      "main": [
+        [
+          {
+            "node": "Modo do grupo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Modo do grupo": {
+      "main": [
+        [
+          {
+            "node": "Simular respostas na outbox (sombra)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Simular respostas na outbox (sombra)": {
+      "main": [
+        [
+          {
+            "node": "Concluir lote",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Para cada decisão": {
+      "main": [
+        [
+          {
+            "node": "Concluir lote",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Qual ação?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qual ação?": {
+      "main": [
+        [
+          {
+            "node": "Tem resposta para o consultor?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: pedir dados",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: abrir cadastro",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: complemento",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: humano (IA só sugere)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: consulta",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: mídia da revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: cancelar pedido",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ignorar (agradecimento, ok, conversa)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: pedir dados": {
+      "main": [
+        [
+          {
+            "node": "Tem resposta para o consultor?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: humano (IA só sugere)": {
+      "main": [
+        [
+          {
+            "node": "Card para a equipe (resumo)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: abrir cadastro": {
+      "main": [
+        [
+          {
+            "node": "Alteração de cadastro (fluxo 12)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: complemento": {
+      "main": [
+        [
+          {
+            "node": "Complemento de cadastro?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Complemento de cadastro?": {
+      "main": [
+        [
+          {
+            "node": "Alteração de cadastro (fluxo 12)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Tem resposta para o consultor?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: consulta": {
+      "main": [
+        [
+          {
+            "node": "Consulta duplicada?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consulta duplicada?": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar aviso de fila (duplicada)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Responder consulta (fluxo 11)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem resposta para o consultor?": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar resposta ao consultor",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enfileirar resposta ao consultor": {
+      "main": [
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Alteração de cadastro (fluxo 12)": {
+      "main": [
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enfileirar aviso de fila (duplicada)": {
+      "main": [
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Responder consulta (fluxo 11)": {
+      "main": [
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ignorar (agradecimento, ok, conversa)": {
+      "main": [
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: mídia da revistoria": {
+      "main": [
+        [
+          {
+            "node": "Tem mídia para enviar?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem mídia para enviar?": {
+      "main": [
+        [
+          {
+            "node": "Revistoria: upload (fluxo 13)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Para cada decisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revistoria: upload (fluxo 13)": {
+      "main": [
+        [
+          {
+            "node": "Fechar revistoria (1 item)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fechar revistoria (1 item)": {
+      "main": [
+        [
+          {
+            "node": "Tem resposta para o consultor?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: cancelar pedido": {
+      "main": [
+        [
+          {
+            "node": "Tem resposta para o consultor?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Card para a equipe (resumo)": {
+      "main": [
+        [
+          {
+            "node": "Tem resposta para o consultor?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "all",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "versionId": "9e3f3d9a-b932-4393-9e67-7caab0ef9952",
+  "meta": {
+    "instanceId": "77cbf4618c089ebf3ba88ebae21c99afafbe4686d33297485ff575c4769fd3eb"
+  },
+  "nodeGroups": [
+    {
+      "id": "4a878692-40fd-4d6b-84be-9100e770ba2c",
+      "name": "2. Contexto e IA",
+      "nodeIds": [
+        "44169569-fa80-4962-a3cb-dd9c35d5065e",
+        "8b754c9e-1a6a-4f53-9536-9c4f97e62a4a",
+        "968065f3-f30f-421b-9da1-856f875cb6ef"
+      ],
+      "description": "Histórico de 15 min do mesmo autor, tickets aguardando dados e tickets citados (janela company_config.ticket_window_hours)."
+    },
+    {
+      "id": "5d9bcee2-fc33-4bd8-bf27-cace6f44b877",
+      "name": "3. Validar",
+      "nodeIds": [
+        "a8d19160-1120-4eb1-928c-7018cb157260",
+        "c3210435-2c0b-48d3-a0d2-d4f87114cbc4"
+      ],
+      "description": "Regras duras sobre a saída da IA: mensagem em exatamente uma decisão, dados ambíguos vão para humano, resposta com link/CPF/placa é desca..."
+    },
+    {
+      "id": "41d5416e-34af-4d38-9a92-47aa30351f11",
+      "name": "4a. Modo sombra",
+      "nodeIds": [
+        "8ef771b1-b89f-49bc-92b0-80d1ae093e92"
+      ],
+      "description": "Não cria ticket. Só registra o que o bot responderia (outbox simulated), para comparar com o atendente."
+    },
+    {
+      "id": "15ad35ba-fd89-49ea-a59e-5f36c5c63cfa",
+      "name": "6. Concluir",
+      "nodeIds": [
+        "fd13eb53-47e2-4652-a08a-54cbb0afea6e"
+      ],
+      "description": "complete_batch() uma única vez, com a decisão resumida (sem CPF/placa/nome)."
+    }
+  ],
+  "id": "6hOucABpjnL5GRCZ",
+  "tags": []
+}
