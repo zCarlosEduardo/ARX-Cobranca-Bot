@@ -1,0 +1,613 @@
+{
+  "id": "xu7gVHDyLco4LPPB",
+  "name": "13 - Revistoria (upload)",
+  "description": null,
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "ticket_id",
+              "type": "number"
+            },
+            {
+              "name": "company_id",
+              "type": "number"
+            },
+            {
+              "name": "message_id",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "8f9cf8e6-31b2-4daa-be26-e2163d5a28be",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        -304,
+        352
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO inspections (company_id, ticket_id, message_id, media_kind)\nSELECT m.company_id, $2::bigint, m.id, CASE WHEN m.type = 'video' THEN 'video' ELSE 'image' END\nFROM messages m\nWHERE m.company_id = $1::bigint AND m.id = $3::bigint AND m.type IN ('image', 'video')\nON CONFLICT (company_id, message_id) DO UPDATE SET updated_at = inspections.updated_at\nRETURNING id AS inspection_id, status;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.ticket_id, $json.message_id] }}"
+        }
+      },
+      "id": "b5f691db-e38c-490b-afcc-b98e9bd244b7",
+      "name": "Registrar revistoria (idempotente)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -80,
+        352
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH c AS (\n  UPDATE inspections SET status = 'uploading', attempts = attempts + 1, last_error = NULL\n  WHERE id = $1::bigint AND company_id = $2::bigint AND NOT failure_permanent AND purged_at IS NULL\n    AND (status IN ('received', 'upload_failed') OR (status = 'uploading' AND updated_at < now() - interval '10 minutes'))\n  RETURNING id, company_id, ticket_id, message_id, media_kind, attempts)\nSELECT c.id AS inspection_id, c.company_id, c.ticket_id, c.message_id, c.media_kind, c.attempts,\n       m.wa_message_id, co.instance AS instancia, co.storage_bucket,\n       COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = c.company_id AND cc.key = 'evolution_url'),\n                'http://evolution:8080') AS evo_url\nFROM c JOIN messages m ON m.company_id = c.company_id AND m.id = c.message_id\nJOIN companies co ON co.id = c.company_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.inspection_id, $(\"Entrada\").item.json.company_id] }}"
+        }
+      },
+      "id": "92fbd146-4117-4c72-bb9b-024fcfbfe544",
+      "name": "Reservar a revistoria",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        144,
+        352
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.evo_url }}/chat/getBase64FromMediaMessage/{{ $json.instancia }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: { key: { id: $json.wa_message_id } }, convertToMp4: false }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 300000
+        }
+      },
+      "id": "5c285835-923b-4522-aac2-91655de37ec6",
+      "name": "Baixar mídia na Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        432,
+        480
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mrUahWM22GqqzF3F",
+          "name": "Evolution apikey"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst ctx = $('Reservar a revistoria').item.json;\nconst r = $json;\nconst fail = (error, permanent = false, size = null) => ({ json: { ok: false, error, permanent, size_bytes: size, inspection_id: ctx.inspection_id } });\nif (!ctx.storage_bucket) return fail('bucket_not_configured');\nconst code = Number(r.statusCode || 0);\nconst b = r.body || {};\nif (code < 200 || code >= 300 || !b.base64) return fail('download_failed:' + (code || 'sem_resposta'));\nconst buf = Buffer.from(b.base64, 'base64');\nconst size = buf.length;\nif (size > 104857600) return fail('size_exceeded', true, size);\nif (size === 0) return fail('empty_media', true, 0);\nconst mime = String(b.mimetype || (ctx.media_kind === 'video' ? 'video/mp4' : 'image/jpeg')).split(';')[0];\nconst EXT = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'video/mp4': 'mp4', 'video/3gpp': '3gp', 'video/quicktime': 'mov', 'video/webm': 'webm' };\nconst ext = EXT[mime] || (ctx.media_kind === 'video' ? 'mp4' : 'jpg');\nconst d = new Date();\nconst key = d.getUTCFullYear() + '/' + String(d.getUTCMonth() + 1).padStart(2, '0') + '/' + ctx.ticket_id + '/' + ctx.message_id + '.' + ext;\nconst sha256 = require('crypto').createHash('sha256').update(buf).digest('hex');\nconst binary = await this.helpers.prepareBinaryData(buf, ctx.message_id + '.' + ext, mime);\nreturn { json: { ok: true, inspection_id: ctx.inspection_id, bucket: ctx.storage_bucket, key, sha256, mimetype: mime, size_bytes: size }, binary: { data: binary } };\n"
+      },
+      "id": "60d21999-64ff-489f-8439-881cfe0d2354",
+      "name": "Preparar arquivo",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        656,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ef42e026-0595-5ef6-a591-390765de77a9",
+              "leftValue": "={{ $json.ok }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "9f56e1f6-4d39-4850-91d8-1fde5bab9f19",
+      "name": "Arquivo válido?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        880,
+        480
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "upload",
+        "bucketName": "={{ $json.bucket }}",
+        "fileName": "={{ $json.key }}",
+        "additionalFields": {}
+      },
+      "id": "6e2de6d6-3ef0-48fc-8d75-f6b347c44636",
+      "name": "Enviar ao storage (RustFS/S3)",
+      "type": "n8n-nodes-base.s3",
+      "typeVersion": 1,
+      "position": [
+        896,
+        272
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "credentials": {
+        "s3": {
+          "id": "JR44jREbsF2zHMCl",
+          "name": "S3 account"
+        }
+      },
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE inspections SET status = 'stored', storage_provider = $2::text, storage_bucket = $3::text, storage_key = $4::text,\n  sha256 = $5::text, mimetype = $6::text, size_bytes = $7::bigint, stored_at = now()\nWHERE id = $1::bigint AND status = 'uploading'\nRETURNING id AS inspection_id;",
+        "options": {
+          "queryReplacement": "={{ [$(\"Preparar arquivo\").item.json.inspection_id, $env.STORAGE_PROVIDER || \"rustfs\", $(\"Preparar arquivo\").item.json.bucket, $(\"Preparar arquivo\").item.json.key, $(\"Preparar arquivo\").item.json.sha256, $(\"Preparar arquivo\").item.json.mimetype, $(\"Preparar arquivo\").item.json.size_bytes] }}"
+        }
+      },
+      "id": "2cf25031-700b-4551-8aff-4653e2bf6d69",
+      "name": "Gravar: armazenada",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1120,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE inspections SET status = 'awaiting_review' WHERE id = $1::bigint AND status = 'stored'\nRETURNING id AS inspection_id, ticket_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.inspection_id] }}"
+        }
+      },
+      "id": "572a2e2d-9b7f-41f0-a5f3-eeac327eea41",
+      "name": "Gravar: aguardando revisão",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1344,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "\nconst p = $('Preparar arquivo').item.json;\nconst msg = String($json.error?.message || $json.message || 'erro desconhecido').slice(0, 300);\nreturn { json: { ok: false, error: 'upload_failed:' + msg, permanent: false, size_bytes: p.size_bytes ?? null, inspection_id: p.inspection_id } };\n"
+      },
+      "id": "becc3350-e08c-4f4a-a44e-b51b4f4ebb7e",
+      "name": "Montar falha do upload",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1120,
+        368
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE inspections SET status = 'upload_failed', last_error = left($2::text, 500), failure_permanent = $3::boolean,\n  size_bytes = COALESCE(NULLIF($4::text, '')::bigint, size_bytes)\nWHERE id = $1::bigint AND status = 'uploading'\nRETURNING id AS inspection_id, ticket_id, company_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.inspection_id, $json.error, $json.permanent, $json.size_bytes ?? \"\"] }}"
+        }
+      },
+      "id": "d9c9bf05-5567-47ec-b636-0369cdce292b",
+      "name": "Gravar: falha",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1344,
+        448
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE tickets SET state = 'awaiting_human', human_reason = 'inspection_upload_failed'\nWHERE id = $1::bigint AND company_id = $2::bigint AND state NOT IN ('finished', 'expired', 'cancelled')\nRETURNING id AS ticket_id;",
+        "options": {
+          "queryReplacement": "={{ [$(\"Reservar a revistoria\").item.json.ticket_id, $(\"Reservar a revistoria\").item.json.company_id] }}"
+        }
+      },
+      "id": "2f5c4dfb-6c89-4813-b54b-810016b31788",
+      "name": "Ticket para o painel (humano)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1568,
+        448
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT t.id AS ticket_id, t.company_id, t.group_id, t.batch_id, b.mode AS modo,\n  COALESCE(og.name, c.slug) AS associacao,\n  CASE WHEN t.sga_lookup->>'type' IN ('placa','plate') THEN t.sga_lookup->>'value' END AS placa,\n  (SELECT count(*) FROM inspections i WHERE i.company_id = t.company_id AND i.ticket_id = t.id AND i.media_kind = 'image') AS fotos,\n  (SELECT count(*) FROM inspections i WHERE i.company_id = t.company_id AND i.ticket_id = t.id AND i.media_kind = 'video') AS videos,\n  (SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = t.company_id AND cc.key = 'inspection_panel_url') AS painel_url,\n  (SELECT g.group_jid FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'attendance' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS jid_atendimento,\n  (SELECT g.id FROM wa_groups g WHERE g.company_id = t.company_id AND g.active AND 'attendance' = ANY(g.roles) ORDER BY g.id LIMIT 1) AS grupo_atendimento_id\nFROM tickets t JOIN companies c ON c.id = t.company_id\nJOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id\nJOIN batches b ON b.company_id = t.company_id AND b.id = t.batch_id\nWHERE t.id = $1::bigint AND t.company_id = $2::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$('Gravar: aguardando revisão').item.json.ticket_id, $('Reservar a revistoria').item.json.company_id] }}"
+        }
+      },
+      "id": "e06386d4-c4ee-4a34-bcda-d37a679339d7",
+      "name": "Dados do aviso de revistoria",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1568,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const c = $json;\nif (!c.jid_atendimento) return { json: { ...c, pular: true, texto: '' } };\nconst midia = [Number(c.fotos) ? c.fotos + ' foto(s)' : null, Number(c.videos) ? c.videos + ' vídeo(s)' : null].filter(Boolean).join(' e ') || 'mídia';\nconst linhas = ['Chegou uma solicitação de revistoria.',\n  'Associação: ' + (c.associacao || '-'),\n  c.placa ? 'Placa: ' + c.placa : null,\n  'Recebido até agora: ' + midia + '.',\n  'Acesse o sistema para validar: ' + (c.painel_url || 'https://arxconecta.com.br/')].filter(Boolean);\nreturn { json: { ...c, pular: false, texto: linhas.join('\\n') } };"
+      },
+      "id": "c5d13de8-18d5-4c2b-84fb-949f0a4b8a46",
+      "name": "Montar aviso de revistoria",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1792,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "8b2985c4-3518-4b5a-9dd2-fa0f09d8056d",
+              "leftValue": "={{ $json.pular }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "false",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "7ae0ace9-6fec-4b26-9ac4-c4934d8acf57",
+      "name": "Tem grupo de atendimento?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        2016,
+        176
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := 'inspection_notice', p_text := $3::text, p_key := $4::text,\n  p_mode := $5::text, p_group := $6::bigint, p_ticket := $7::bigint, p_batch := $8::bigint, p_quote := NULL) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.jid_atendimento, $json.texto, 'inspection_notice:' + $json.company_id + ':' + $json.ticket_id, $json.modo, $json.grupo_atendimento_id, $json.ticket_id, $json.batch_id] }}"
+        }
+      },
+      "id": "26b090c4-4fcd-4364-a7c5-e6a355640271",
+      "name": "Enfileirar aviso de revistoria",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2240,
+        176
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 1500,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Registrar revistoria (idempotente)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Registrar revistoria (idempotente)": {
+      "main": [
+        [
+          {
+            "node": "Reservar a revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reservar a revistoria": {
+      "main": [
+        [
+          {
+            "node": "Baixar mídia na Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baixar mídia na Evolution": {
+      "main": [
+        [
+          {
+            "node": "Preparar arquivo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar arquivo": {
+      "main": [
+        [
+          {
+            "node": "Arquivo válido?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Arquivo válido?": {
+      "main": [
+        [
+          {
+            "node": "Enviar ao storage (RustFS/S3)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Gravar: falha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar ao storage (RustFS/S3)": {
+      "main": [
+        [
+          {
+            "node": "Gravar: armazenada",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar falha do upload",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: armazenada": {
+      "main": [
+        [
+          {
+            "node": "Gravar: aguardando revisão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar falha do upload": {
+      "main": [
+        [
+          {
+            "node": "Gravar: falha",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: falha": {
+      "main": [
+        [
+          {
+            "node": "Ticket para o painel (humano)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar: aguardando revisão": {
+      "main": [
+        [
+          {
+            "node": "Dados do aviso de revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Dados do aviso de revistoria": {
+      "main": [
+        [
+          {
+            "node": "Montar aviso de revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar aviso de revistoria": {
+      "main": [
+        [
+          {
+            "node": "Tem grupo de atendimento?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem grupo de atendimento?": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar aviso de revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "all",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "staticData": null,
+  "nodeGroups": [
+    {
+      "id": "a0989d90-668d-4095-8af8-a010cf99ddfe",
+      "name": "Mídia",
+      "nodeIds": [
+        "5c285835-923b-4522-aac2-91655de37ec6",
+        "60d21999-64ff-489f-8439-881cfe0d2354",
+        "9f56e1f6-4d39-4850-91d8-1fde5bab9f19"
+      ],
+      "description": "Baixa a foto ou o vídeo na Evolution, confere o limite de 100 MB e calcula o sha256. Só a chave do objeto vai ao banco."
+    }
+  ],
+  "pinData": {},
+  "versionCounter": 1,
+  "sourceWorkflowId": null,
+  "versionMetadata": {
+    "name": null,
+    "description": null
+  }
+}

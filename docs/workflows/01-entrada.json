@@ -1,0 +1,228 @@
+{
+  "id": "Mu1zzwTdoqngfqse",
+  "name": "01 - Entrada",
+  "description": null,
+  "active": false,
+  "nodes": [
+    {
+      "parameters": {
+        "queue": "entrada",
+        "options": {
+          "assertExchange": false,
+          "assertQueue": false,
+          "acknowledge": "executionFinishesSuccessfully",
+          "jsonParseBody": true,
+          "onlyContent": true
+        }
+      },
+      "id": "1e1fa47a-e548-4abc-8693-1b006595e2bf",
+      "name": "Entrada RabbitMQ - fila entrada",
+      "type": "n8n-nodes-base.rabbitmqTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        64
+      ],
+      "credentials": {
+        "rabbitmq": {
+          "id": "U7RWoksTSArkrjet",
+          "name": "RabbitMQ account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Webhook da Evolution -> contrato do payload: tenant_id, group_id, contact_id, sender_name, message_id, text, timestamp\n// (+ opcionais: contact_alt, from_me, type, caption, quoted_message_id, mentions, raw). Nunca lança erro: lixo é descartado (e confirmado na fila).\nconst DROP = new Set(['apikey', 'base64', 'jpegThumbnail', 'mediaKey', 'fileEncSha256', 'fileSha256', 'directPath']);\nconst strip = v => {\n  if (Array.isArray(v)) return v.map(strip);\n  if (v && typeof v === 'object') { const o = {}; for (const [k, x] of Object.entries(v)) if (!DROP.has(k)) o[k] = strip(x); return o; }\n  return v;\n};\nconst out = [];\nfor (const item of $input.all()) {\n  const p = item.json ?? {};\n  const ev = String(p.event ?? '').toLowerCase().replace(/_/g, '.');\n  if (ev && !ev.includes('messages.upsert')) continue;\n  const data = p.data ?? p.body ?? p;\n  for (const d of (Array.isArray(data) ? data : [data])) {\n    if (!d || typeof d !== 'object') continue;\n    const key = d.key ?? d.message?.key ?? {};\n    const msg = d.message ?? d;\n    const groupJid = key.remoteJid ?? d.remoteJid ?? p.groupJid ?? null;\n    const messageId = key.id ?? d.id ?? null;\n    if (!groupJid || !messageId || !String(groupJid).endsWith('@g.us')) continue;\n    const ctx = msg.extendedTextMessage?.contextInfo ?? msg.imageMessage?.contextInfo ?? msg.videoMessage?.contextInfo\n      ?? msg.documentMessage?.contextInfo ?? msg.audioMessage?.contextInfo ?? msg.contextInfo ?? d.contextInfo ?? {};\n    const caption = msg.imageMessage?.caption ?? msg.videoMessage?.caption ?? msg.documentMessage?.caption ?? null;\n    const text = msg.conversation ?? msg.extendedTextMessage?.text ?? null;\n    let type = 'other';\n    if (msg.conversation != null || msg.extendedTextMessage != null) type = 'text';\n    else if (msg.imageMessage) type = 'image';\n    else if (msg.videoMessage) type = 'video';\n    else if (msg.audioMessage) type = 'audio';\n    else if (msg.documentMessage || msg.documentWithCaptionMessage) type = 'document';\n    else if (msg.stickerMessage) type = 'sticker';\n    else if (msg.reactionMessage) continue;                 // reação não é pedido: não gasta lote nem IA\n    else if (msg.locationMessage || msg.liveLocationMessage) type = 'location';\n    else if (msg.contactMessage || msg.contactsArrayMessage) type = 'contact';\n    let ts = d.messageTimestamp ?? p.messageTimestamp ?? 0;\n    if (ts && typeof ts === 'object') ts = ts.low ?? ts.toNumber?.() ?? 0;\n    ts = Number(ts);\n    if (!Number.isFinite(ts) || ts <= 0) ts = Math.floor(Date.now() / 1000);\n    const mentions = ctx.mentionedJid ?? [];\n    const instance = p.instance ?? p.instancia ?? d.instance ?? d.instanceName ?? null;\n    out.push({ json: {\n      instance,\n      payload: {\n        tenant_id: instance,                                  // o Postgres troca pelo slug da empresa dona da instância\n        group_id: groupJid,\n        contact_id: d.participant ?? key.participant ?? p.participant ?? null,\n        contact_alt: key.participantAlt ?? d.participantAlt ?? d.senderPn ?? key.senderPn ?? null,\n        sender_name: d.pushName ?? null,\n        message_id: messageId,\n        text, caption, type,\n        from_me: Boolean(key.fromMe ?? d.fromMe ?? false),\n        quoted_message_id: ctx.stanzaId ?? null,\n        mentions: Array.isArray(mentions) ? mentions : [mentions],\n        timestamp: new Date(ts * 1000).toISOString(),\n        raw: strip(p),\n      } } });\n  }\n}\nreturn out;"
+      },
+      "id": "fba02907-cbd7-4b39-9b75-ffbf42208117",
+      "name": "Normalizar payload Evolution",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        288,
+        192
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT status, message_id, company_id, group_id, participant_id, author_type, mode, roles\nFROM ingest_message(jsonb_set($1::jsonb, '{tenant_id}',\n     to_jsonb(COALESCE((SELECT c.slug FROM companies c WHERE c.instance = $2::text AND c.active), $2::text))));",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.payload), $json.instance] }}"
+        }
+      },
+      "id": "b2f37fc6-8836-4dea-be72-0d5336f6f015",
+      "name": "Ingerir mensagem (ingest_message)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        816,
+        192
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "id": "af40305a-6eaa-50c0-a760-d4bdae372823",
+                    "leftValue": "={{ $json.status }}",
+                    "rightValue": "new",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "nova"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "descartada"
+        }
+      },
+      "id": "16b3aae9-f5ed-4fe0-a8e2-02eb529a9ecb",
+      "name": "Resultado da ingestão",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1040,
+        192
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "bd383836-c52b-4b3c-a89a-da5e0a5ed486",
+      "name": "Mensagem nova (o lote fecha no fluxo 02)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        -32
+      ]
+    },
+    {
+      "parameters": {},
+      "id": "284e70d7-4e5b-4f29-8ee7-332a264ca4a8",
+      "name": "Descartada (duplicada, fora de escopo ou inválida)",
+      "type": "n8n-nodes-base.noOp",
+      "typeVersion": 1,
+      "position": [
+        1280,
+        160
+      ]
+    }
+  ],
+  "connections": {
+    "Entrada RabbitMQ - fila entrada": {
+      "main": [
+        [
+          {
+            "node": "Normalizar payload Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Normalizar payload Evolution": {
+      "main": [
+        [
+          {
+            "node": "Ingerir mensagem (ingest_message)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ingerir mensagem (ingest_message)": {
+      "main": [
+        [
+          {
+            "node": "Resultado da ingestão",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resultado da ingestão": {
+      "main": [
+        [
+          {
+            "node": "Mensagem nova (o lote fecha no fluxo 02)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Descartada (duplicada, fora de escopo ou inválida)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  },
+  "staticData": null,
+  "nodeGroups": [
+    {
+      "id": "6a1a2da7-17e2-4c0e-9565-7d4c0734a730",
+      "name": "Normalizar entrada",
+      "nodeIds": [
+        "fba02907-cbd7-4b39-9b75-ffbf42208117"
+      ],
+      "description": "Converte a mensagem recebida para o formato interno e descarta eventos fora do escopo."
+    },
+    {
+      "id": "c79b64ca-d63b-4e9f-9ee7-4c63708dba04",
+      "name": "Gravar (idempotente)",
+      "nodeIds": [
+        "b2f37fc6-8836-4dea-be72-0d5336f6f015",
+        "16b3aae9-f5ed-4fe0-a8e2-02eb529a9ecb"
+      ],
+      "description": "Uma única porta no banco: ingest_message() resolve empresa, grupo, participante e autor, e deduplica por (empresa, message_id)."
+    }
+  ],
+  "pinData": {},
+  "versionCounter": 1,
+  "sourceWorkflowId": null,
+  "versionMetadata": {
+    "name": null,
+    "description": null
+  }
+}

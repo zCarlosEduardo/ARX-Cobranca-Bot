@@ -1,0 +1,105 @@
+{
+  "name": "00 - Tratamento de erros",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "e3b31bf7-7f22-4351-bc61-52b41c49eaa7",
+      "name": "Erro em qualquer fluxo",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "runOnceForEachItem",
+        "jsCode": "const e = $json;\nconst mask = t => String(t ?? '')\n  .replace(/(?<!\\d)\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}(?!\\d)/g, '[CPF]')\n  .replace(/\\b[A-Za-z]{3}-?\\d[A-Za-z0-9]\\d{2}\\b/g, '[PLACA]')\n  .replace(/(?:\\+?55\\s?)?\\(?\\b\\d{2}\\)?\\s?9?\\d{4}[-\\s]?\\d{4}\\b/g, '[TELEFONE]');\nconst wf = e.workflow?.name ?? 'fluxo desconhecido';\nconst node = e.execution?.error?.node?.name ?? e.execution?.lastNodeExecuted ?? 'nó desconhecido';\nconst msg = mask(e.execution?.error?.message ?? 'sem mensagem').slice(0, 300);\nconst id = e.execution?.id ?? ('manual-' + Date.now());\nconst texto = 'Alerta técnico: o fluxo \"' + wf + '\" falhou no nó \"' + node + '\" (execução ' + id + '). Erro: ' + msg;\nreturn { json: { texto, execution_id: String(id), workflow: wf, node } };"
+      },
+      "id": "f59dcd04-01bf-4db8-b66d-1a0394066967",
+      "name": "Montar alerta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        240,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(g.company_id, g.group_jid, 'alert', $1::text, 'err:' || $2::text || ':' || g.company_id, 'active', g.id) AS outbox_id\nFROM wa_groups g JOIN companies c ON c.id = g.company_id AND c.active\nWHERE 'alert' = ANY(g.roles) AND g.active;",
+        "options": {
+          "queryReplacement": "={{ [$json.texto, $json.execution_id] }}"
+        }
+      },
+      "id": "bf01e45c-48ca-4bf1-871e-2b60d4cbb851",
+      "name": "Enfileirar alerta (grupos de alerta)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        480,
+        0
+      ],
+      "alwaysOutputData": true,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "pinData": {},
+  "connections": {
+    "Erro em qualquer fluxo": {
+      "main": [
+        [
+          {
+            "node": "Montar alerta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar alerta": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar alerta (grupos de alerta)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1",
+    "binaryMode": "separate",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "all"
+  },
+  "versionId": "ce5d7db9-63f6-4558-a5da-2d64409c0db9",
+  "meta": {
+    "instanceId": "77cbf4618c089ebf3ba88ebae21c99afafbe4686d33297485ff575c4769fd3eb"
+  },
+  "nodeGroups": [
+    {
+      "id": "dbc72eea-6d3c-4b38-9441-2abad9a46271",
+      "name": "Notificar falha",
+      "nodeIds": [
+        "f59dcd04-01bf-4db8-b66d-1a0394066967",
+        "bf01e45c-48ca-4bf1-871e-2b60d4cbb851"
+      ],
+      "description": "Transforma a falha em um alerta técnico seguro e o coloca na fila de avisos."
+    }
+  ],
+  "id": "hGwryb4Wx8GIuiC0",
+  "tags": []
+}
