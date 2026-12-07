@@ -130,7 +130,7 @@ const groupBody = z
   });
 
 const assistantUserBody = z
-  .object({ jid: jidDirect.optional(), lid: lid.optional(), name: optText, scope: z.enum(["company", "all"]).default("company"), active: z.boolean().default(true) })
+  .object({ jid: jidDirect.optional(), lid: lid.optional(), name: optText, scope: z.enum(["company", "all"]).default("company"), notify: z.boolean().default(true), active: z.boolean().default(true) })
   .refine((u) => u.jid || u.lid, { message: "Informe o número ou o LID", path: ["jid"] });
 
 const attendantBody = z
@@ -341,7 +341,7 @@ app.patch(`${PREFIX}/companies/:cid/groups/:id`, wrap(async ({ params, body }) =
 }));
 
 // ---------- 3. Assistente de dados ---------------------------------------------
-const AU_COLS = "id, company_id, jid, lid, name, scope, active, created_at";
+const AU_COLS = "id, company_id, jid, lid, name, scope, notify, active, created_at";
 app.get(`${PREFIX}/companies/:cid/assistant`, wrap(async ({ params }) => {
   const { cid } = cidParam.parse(params);
   await ensureCompany(cid);
@@ -366,16 +366,16 @@ app.post(`${PREFIX}/companies/:cid/assistant/users`, wrap(async ({ params, body 
   const { cid } = cidParam.parse(params);
   await ensureCompany(cid);
   const u = assistantUserBody.parse(body);
-  return one(`INSERT INTO assistant_users (company_id, jid, lid, name, scope, active) VALUES ($1,$2,$3,$4,$5,$6) RETURNING ${AU_COLS}`, [
-    cid, u.jid ?? null, u.lid ?? null, u.name ?? null, u.scope, u.active,
+  return one(`INSERT INTO assistant_users (company_id, jid, lid, name, scope, active, notify) VALUES ($1,$2,$3,$4,$5,$6,$7) RETURNING ${AU_COLS}`, [
+    cid, u.jid ?? null, u.lid ?? null, u.name ?? null, u.scope, u.active, u.notify,
   ]);
 }));
 app.patch(`${PREFIX}/companies/:cid/assistant/users/:id`, wrap(async ({ params, body }) => {
   const { cid, id } = cidIdParam.parse(params);
   const cur = await one<Record<string, unknown>>(`SELECT ${AU_COLS} FROM assistant_users WHERE company_id = $1 AND id = $2`, [cid, id]);
   const u = assistantUserBody.parse({ ...cur, ...(body as object) });
-  return one(`UPDATE assistant_users SET jid=$1, lid=$2, name=$3, scope=$4, active=$5 WHERE company_id=$6 AND id=$7 RETURNING ${AU_COLS}`, [
-    u.jid ?? null, u.lid ?? null, u.name ?? null, u.scope, u.active, cid, id,
+  return one(`UPDATE assistant_users SET jid=$1, lid=$2, name=$3, scope=$4, active=$5, notify=$8 WHERE company_id=$6 AND id=$7 RETURNING ${AU_COLS}`, [
+    u.jid ?? null, u.lid ?? null, u.name ?? null, u.scope, u.active, cid, id, u.notify,
   ]);
 }));
 

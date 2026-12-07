@@ -574,4 +574,4 @@ O texto é montado em SQL (`assistant_daily_text`), sem IA: sai barato e sem inv
 - **O caminho completo do áudio (Evolution → transcrição → resposta) ainda não foi testado no WhatsApp real.**
 - O fluxo 22 está ativo. O primeiro resumo real sai hoje às 18h para +55 62 9470-5600.
 
-**Pendente:** `notify` ainda não aparece na tela `/configuracao`. Hoje se liga e desliga no banco: `UPDATE assistant_users SET notify = false WHERE …`.
+**Tela:** em `/configuracao` → Assistente, cada pessoa autorizada tem a chave "Receber no privado o resumo das 18h e os alertas" e a coluna "Avisos".

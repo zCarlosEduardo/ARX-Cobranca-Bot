@@ -3,7 +3,7 @@ import { useEffect, useState } from "react";
 import { api, ApiError, fmtPhone, type AssistantInfo, type AssistantUser, type Group } from "../_lib/api";
 import { Field, Icon, Modal, SectionHeader, StatusBadge, Switch, useConfirm, useLoad, useToast } from "../_lib/ui";
 
-type Form = { id?: number; name: string; jid: string; lid: string; scope: "company" | "all"; active: boolean };
+type Form = { id?: number; name: string; jid: string; lid: string; scope: "company" | "all"; notify: boolean; active: boolean };
 
 export function Assistente({ cid }: { cid: number }) {
   const toast = useToast();
@@ -30,7 +30,7 @@ export function Assistente({ cid }: { cid: number }) {
 
   const open = (u?: AssistantUser) => {
     setErr(null);
-    setForm(u ? { id: u.id, name: u.name ?? "", jid: u.jid?.split("@")[0] ?? "", lid: u.lid ?? "", scope: u.scope, active: u.active } : { name: "", jid: "", lid: "", scope: "company", active: true });
+    setForm(u ? { id: u.id, name: u.name ?? "", jid: u.jid?.split("@")[0] ?? "", lid: u.lid ?? "", scope: u.scope, notify: u.notify ?? true, active: u.active } : { name: "", jid: "", lid: "", scope: "company", notify: true, active: true });
   };
   const set = <K extends keyof Form>(k: K, v: Form[K]) => setForm((f) => (f ? { ...f, [k]: v } : f));
   const save = async () => {
@@ -38,7 +38,7 @@ export function Assistente({ cid }: { cid: number }) {
     setBusy(true);
     setErr(null);
     try {
-      const body = { name: form.name, jid: form.jid, lid: form.lid, scope: form.scope, active: form.active };
+      const body = { name: form.name, jid: form.jid, lid: form.lid, scope: form.scope, notify: form.notify, active: form.active };
       if (form.id) await api(`/companies/${cid}/assistant/users/${form.id}`, { method: "PATCH", body });
       else await api(`/companies/${cid}/assistant/users`, { method: "POST", body });
       toast(form.id ? "Pessoa salva" : "Pessoa autorizada");
@@ -108,7 +108,7 @@ export function Assistente({ cid }: { cid: number }) {
         </SectionHeader>
         <div className="scroll-x">
           <table className="tbl">
-            <thead><tr><th>Pessoa</th><th>Número</th><th>LID</th><th>Enxerga</th><th>Privado</th><th>Status</th><th /></tr></thead>
+            <thead><tr><th>Pessoa</th><th>Número</th><th>LID</th><th>Enxerga</th><th>Privado</th><th>Avisos</th><th>Status</th><th /></tr></thead>
             <tbody>
               {data.users.map((u) => {
                 const g = directOf(u);
@@ -122,6 +122,7 @@ export function Assistente({ cid }: { cid: number }) {
                     <td>
                       {priv ? <span className="badge green">Liberado</span> : <span className="badge outline">Fechado</span>}
                     </td>
+                    <td>{u.notify ? <span className="badge green" title="Resumo das 18h e alertas no privado">Recebe</span> : <span className="badge outline">Não recebe</span>}</td>
                     <td><StatusBadge active={u.active} /></td>
                     <td className="act">
                       <button className="btn ghost sm" disabled={!u.jid} title={u.jid ? "" : "Precisa do número para liberar o privado"} onClick={() => togglePrivate(u)}>
@@ -165,6 +166,7 @@ export function Assistente({ cid }: { cid: number }) {
                 <button type="button" aria-pressed={form.scope === "all"} onClick={() => set("scope", "all")}>Todas as empresas</button>
               </div>
             </div>
+            <label className="check"><Switch checked={form.notify} onChange={(v) => set("notify", v)} label="Receber avisos" />Receber no privado o resumo das 18h e os alertas (pedido parado, pico de cancelamentos)</label>
             <label className="check"><Switch checked={form.active} onChange={(v) => set("active", v)} label="Ativo" />Ativo</label>
           </div>
         </Modal>
