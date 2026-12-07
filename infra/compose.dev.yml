@@ -21,6 +21,29 @@ services:
       interval: 5s
       retries: 10
 
+  # Backup diário dos bancos (bot, n8n, Evolution) em infra/data/backups/AAAA-MM-DD/*.dump, 14 dias.
+  # O resultado vai para ops_status e o fluxo 20 avisa no grupo de alertas se falhar ou atrasar.
+  # Em produção, copie a pasta para fora do servidor (rclone/S3) - backup no mesmo disco não protege de perda do disco.
+  backup:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    depends_on:
+      postgres: { condition: service_healthy }
+    entrypoint: ["/bin/sh", "/backup.sh"]
+    environment:
+      TZ: America/Sao_Paulo
+      PGHOST: postgres
+      PGUSER: ${POSTGRES_USER}
+      PGPASSWORD: ${POSTGRES_PASSWORD}
+      BOT_DB: ${BOT_DB}
+      N8N_DB: ${N8N_DB}
+      EVOLUTION_DB: ${EVOLUTION_DB}
+      BACKUP_HOUR: ${BACKUP_HOUR:-3}
+      BACKUP_KEEP_DAYS: ${BACKUP_KEEP_DAYS:-14}
+    volumes:
+      - ./backup/backup.sh:/backup.sh:ro
+      - ${BACKUP_DIR:-./data/backups}:/backups
+
   redis:
     image: redis:7-alpine
     restart: unless-stopped
@@ -150,6 +173,7 @@ services:
       VISION_MODEL: ${VISION_MODEL:-gpt-6-luna}                  # fluxo 18: imagem -> tipo e descricao
       STORAGE_PROVIDER: rustfs
       SUMMARY_MODEL: ${SUMMARY_MODEL:-gpt-6-luna}
+      ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}   # fluxo 20: alertas também por webhook (Slack/Teams/etc.), útil se o WhatsApp cair
     volumes: [n8n_data:/home/node/.n8n]
     ports: ["5678:5678"]
 

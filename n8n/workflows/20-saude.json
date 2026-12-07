@@ -1,0 +1,249 @@
+{
+  "id": "q20SaudeDoBot001",
+  "name": "20 - Saude do bot",
+  "active": false,
+  "pinData": {},
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 2
+            }
+          ]
+        }
+      },
+      "id": "261a6d72-94db-55a3-a0e0-e49720d85a46",
+      "name": "A cada 2 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DISTINCT c.instance AS instancia,\n       COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = c.id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url\nFROM companies c\nWHERE c.active AND c.instance IS NOT NULL\n  AND EXISTS (SELECT 1 FROM wa_groups g WHERE g.company_id = c.id AND g.active);",
+        "options": {}
+      },
+      "id": "eae3c45c-5c22-53a0-871c-7f2f7198723a",
+      "name": "Instâncias ativas",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "url": "={{ $json.evo_url }}/instance/connectionState/{{ $json.instancia }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "3f2a1ec3-4c9f-5adf-beec-777f8a651c4b",
+      "name": "Estado do WhatsApp",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mrUahWM22GqqzF3F",
+          "name": "Evolution apikey"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "jsCode": "// Estado de cada número: 'open' = conectado. Sem resposta da Evolution também é problema.\nconst inst = $('Instâncias ativas').all().map(i => i.json);\nconst resp = $input.all();\nconst whatsapp = inst.map((c, i) => {\n  const b = resp[i]?.json?.body ?? {};\n  const estado = b.instance?.state ?? b.state ?? (resp[i]?.json?.statusCode ? 'erro ' + resp[i].json.statusCode : null);\n  return { instancia: c.instancia, estado: estado || 'sem resposta' };\n});\nreturn [{ json: { whatsapp } }];"
+      },
+      "id": "f09ebeca-102c-50d5-8c02-e45c7eba658d",
+      "name": "Juntar estados",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH a AS (SELECT * FROM health_check($1::jsonb))\nSELECT health_notify(COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM a), '[]')) AS enfileirados,\n       COALESCE((SELECT jsonb_agg(to_jsonb(a)) FROM a), '[]') AS alertas;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json.whatsapp)] }}"
+        }
+      },
+      "id": "47c544e5-1272-5c2e-a241-ff356b0f28a2",
+      "name": "Conferir e alertar",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        880,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e9d2d8ad-91e7-5b75-81e3-2d029bdadeb0",
+              "leftValue": "={{ !!$env.ALERT_WEBHOOK_URL && ($json.alertas || []).length > 0 }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "96fbb031-1022-5ece-8b91-efd8c3132610",
+      "name": "Mandar no webhook?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1100,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.ALERT_WEBHOOK_URL }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ text: ($json.alertas || []).map(a => a.mensagem).join('\\n'), alertas: $json.alertas }) }}",
+        "options": {
+          "timeout": 10000
+        }
+      },
+      "id": "d7b4fdf6-235d-5786-9388-678d92985443",
+      "name": "Avisar no webhook",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1320,
+        -80
+      ],
+      "onError": "continueRegularOutput"
+    }
+  ],
+  "connections": {
+    "A cada 2 min": {
+      "main": [
+        [
+          {
+            "node": "Instâncias ativas",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Instâncias ativas": {
+      "main": [
+        [
+          {
+            "node": "Estado do WhatsApp",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Estado do WhatsApp": {
+      "main": [
+        [
+          {
+            "node": "Juntar estados",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Juntar estados": {
+      "main": [
+        [
+          {
+            "node": "Conferir e alertar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conferir e alertar": {
+      "main": [
+        [
+          {
+            "node": "Mandar no webhook?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mandar no webhook?": {
+      "main": [
+        [
+          {
+            "node": "Avisar no webhook",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  }
+}

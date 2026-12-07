@@ -441,3 +441,33 @@ Migração `0015_numero_compartilhado.sql`. A mudança no 01 é gerada por `ajus
   - boletos respondidos sozinho hoje → 1.
 - **Limite conhecido:** se uma mensagem chegar exatamente enquanto o 19 está sendo republicado, ela é perdida ("Workflow is not active"). Isso só acontece em deploy.
 - **Privado (corrigido):** no 1:1, o `ingest_message` já grava `handled_at`. O passo "Marcar como do assistente" do 01 só devolvia o id quando `handled_at` era nulo, então o 19 recebia a entrada vazia e parava. Agora ele usa `coalesce(handled_at, now())` e sempre devolve o id. Testado no WhatsApp real (+55 62 9470-5600): a pergunta chegou e a resposta foi enviada 6 s depois.
+
+## 12.11 Monitoramento de saúde e backup diário
+
+**Fluxo 20 - Saúde do bot** (`n8n/tools/fluxo_20_saude.py`, migração 0017). Roda a cada 2 min e confere:
+
+| Verificação | Vira alerta quando |
+|---|---|
+| WhatsApp de cada instância (`/instance/connectionState`) | estado diferente de `open` ou Evolution sem resposta |
+| Lotes | `pending`/`processing` há mais de 5 min |
+| Fila de envio | `pending`/`reserved` há mais de 5 min; 3+ falhas na última hora |
+| SGA | consulta `querying`/`awaiting_sga` há mais de 15 min |
+| Lotes em erro | algum na última hora |
+| Backup | último backup falhou ou tem mais de 26 h |
+| Código do dia | depois das 8h ainda não foi lido do site |
+
+- O estado fica em `ops_status`. Um problema novo gera **um** alerta; se continuar, um lembrete a cada 60 min; quando resolve, um aviso de "Normalizado".
+- Os alertas vão para todos os grupos ativos com papel `alert`, sempre em modo `active`, porque alerta técnico não é sombra.
+- Com `ALERT_WEBHOOK_URL` definido (Slack, Teams etc.), os alertas também vão por webhook. É útil quando o próprio WhatsApp caiu.
+
+**Backup** (serviço `backup` no compose, `infra/backup/backup.sh`):
+- Roda `pg_dump -Fc` dos bancos do bot, do n8n e da Evolution todo dia às `BACKUP_HOUR` (padrão 3h) e também ao subir, se ainda não houver backup do dia.
+- Grava em `infra/data/backups/AAAA-MM-DD/` (fora do git) e guarda `BACKUP_KEEP_DAYS` dias (padrão 14).
+- Registra o resultado com `record_backup()`, e o fluxo 20 avisa se falhar ou atrasar.
+- Restaurar: `pg_restore -d <banco> --clean --if-exists <dia>/<banco>.dump`.
+- Em produção, copie a pasta para fora do servidor (S3/R2 com rclone): um backup no mesmo disco não protege contra a perda do disco.
+
+**Testes (07/12):**
+- Backup gerado: `cobranca` 196 KB, `n8n` 45,7 MB, `evolution` 3 MB, registrado em `ops_status`.
+- Ciclo abrir → lembrar → normalizar testado em transação desfeita. A falha de backup simulada enfileirou 1 alerta no grupo de alertas; nada foi enviado.
+- O fluxo 20 em produção lê "Carlos" = `open` e roda sem erro.
