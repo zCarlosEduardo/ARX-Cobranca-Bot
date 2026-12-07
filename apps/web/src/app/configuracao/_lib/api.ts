@@ -38,7 +38,7 @@ export type Summary = {
 
 export type Company = { id: number; slug: string; name: string; instance: string; active: boolean; storage_bucket: string | null; updated_at: string; shared_with: { id: number; name: string; active: boolean }[] };
 export type Instance = { instance: string; companies: string[]; active_companies: number };
-export type Role = "support" | "registration" | "outsourced" | "attendance" | "alert" | "events" | "assistant";
+export type Role = "support" | "registration" | "outsourced" | "attendance" | "alert" | "events" | "assistant" | "retention";
 export type Group = { id: number; company_id: number; group_jid: string; alt_jid: string | null; name: string | null; roles: Role[]; kind: "group" | "direct"; mode: "shadow" | "active"; active: boolean };
 export type AssistantUser = { id: number; jid: string | null; lid: string | null; name: string | null; scope: "company" | "all"; active: boolean };
 export type AssistantInfo = { name: string; name_is_default: boolean; default_name: string; users: AssistantUser[]; directs: Group[] };
@@ -59,6 +59,7 @@ export const ROLE_INFO: Record<Role, { label: string; help: string }> = {
   alert: { label: "Alertas", help: "Erros e avisos do sistema" },
   events: { label: "Eventos", help: "Avisos de eventos (sinistros)" },
   assistant: { label: "Assistente", help: "Conversa com o assistente de dados" },
+  retention: { label: "Retenção", help: "Cards de cancelamento com a análise de retenção" },
 };
 export const ROLES = Object.keys(ROLE_INFO) as Role[];
 

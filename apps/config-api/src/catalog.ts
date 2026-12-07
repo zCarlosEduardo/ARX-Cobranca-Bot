@@ -38,6 +38,7 @@ export const CONFIG_CATALOG: ConfigDef[] = [
   { key: "ticket_window_hours", label: "Janela do ticket", help: "Mensagens do mesmo associado dentro desse tempo continuam o mesmo ticket.", type: "int", default: 72, group: "Atendimento e tickets", unit: "horas", min: 1, max: 720 },
   { key: "ticket_close_min", label: "Fechar ticket respondido após", help: "Ticket respondido vira finalizado depois desse tempo sem novidade.", type: "int", default: 30, group: "Atendimento e tickets", unit: "min", min: 1, max: 10080 },
   { key: "awaiting_data_expire_min", label: "Expirar espera por dados após", help: "Quando o bot pediu placa ou CPF e ninguém respondeu.", type: "int", default: 45, group: "Atendimento e tickets", unit: "min", min: 1, max: 10080 },
+  { key: "human_card_reminder_min", label: "Lembrar card sem resposta após", help: "Lembra no grupo do card se ninguém respondeu (2º lembrete no triplo do tempo). Só em horário de atendimento.", type: "int", default: 10, group: "Atendimento e tickets", unit: "min", min: 1, max: 240 },
   { key: "registration_auto_apply", label: "Aplicar alteração de cadastro sozinho", help: "Grava a alteração de cadastro no SGA sem esperar a equipe confirmar.", type: "bool", default: false, group: "Atendimento e tickets" },
 
   // Consultas ao SGA
@@ -59,6 +60,7 @@ export const CONFIG_CATALOG: ConfigDef[] = [
 
   // Integrações
   { key: "evolution_url", label: "URL da Evolution API", help: "Endereço que os fluxos usam para enviar mensagens.", type: "url", default: null, group: "Integrações" },
+  { key: "retention_api_url", label: "API de análise de retenção", help: "Pedido de cancelamento: o bot consulta essa API (POST) e manda a análise ao setor de Retenção. Vazio: só o card.", type: "url", default: null, group: "Integrações" },
 
   // Comportamento do bot
   { key: "bot_instructions", label: "Instruções próprias da associação", help: "Texto extra que entra no prompt da IA para esta empresa.", type: "longtext", default: null, group: "Comportamento do bot" },

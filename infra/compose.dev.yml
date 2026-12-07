@@ -174,6 +174,7 @@ services:
       STORAGE_PROVIDER: rustfs
       SUMMARY_MODEL: ${SUMMARY_MODEL:-gpt-6-luna}
       ALERT_WEBHOOK_URL: ${ALERT_WEBHOOK_URL:-}   # fluxo 20: alertas também por webhook (Slack/Teams/etc.), útil se o WhatsApp cair
+      RETENTION_API_TOKEN: ${RETENTION_API_TOKEN:-}   # fluxo 21: token da API de análise de retenção (Bearer), se ela pedir
     volumes: [n8n_data:/home/node/.n8n]
     ports: ["5678:5678"]
 

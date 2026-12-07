@@ -66,7 +66,7 @@ app.addHook("onRequest", async (req, reply) => {
 });
 
 // ---------- validação -------------------------------------------------------
-const ROLES = ["support", "registration", "outsourced", "attendance", "alert", "events", "assistant"] as const;
+const ROLES = ["support", "registration", "outsourced", "attendance", "alert", "events", "assistant", "retention"] as const;
 const JID_DIRECT = /^[0-9]{10,15}@s\.whatsapp\.net$/;
 const LID = /^[0-9]+@lid$/;
 const trim = z.string().trim();

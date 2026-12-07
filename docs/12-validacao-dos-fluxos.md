@@ -521,3 +521,22 @@ A equipe responde em 1–6 min na mediana; o prazo de 120 min era alto para serv
 | Com resposta da equipe | nada |
 
 O 07 publicado roda sem erro.
+
+## 12.14 Cancelamento com análise de retenção
+
+O contrato da API está em `docs/13-api-analise-de-retencao.md`, para o colega que está construindo o sistema de análise.
+
+**O que mudou** (`n8n/tools/fluxo_21_retencao.py`, migração 0019):
+- **03:**
+  - O tema da IA agora vira a intenção do pedido: cancelamento → `cancellation`; também vencimento, reembolso, novo contrato e pagamento não baixado. Antes tudo ficava `other`, e o Ari não conseguia contar cancelamentos de verdade.
+  - O card de cancelamento vai para o grupo com o novo papel **Retenção** (`retention`); sem ele, para o Atendimento.
+- **Fluxo 21** (a cada minuto):
+  - Pega os cancelamentos do último dia que já têm card e ainda não têm análise, das empresas com `retention_api_url`.
+  - Chama a API e manda a análise no grupo do card (saída `retention_analysis`, chave `retention:<ticket>`).
+- **Tela `/configuracao`:** papel "Retenção" na aba Grupos e as chaves "API de análise de retenção" e "Lembrar card sem resposta após".
+- **Variável opcional:** `RETENTION_API_TOKEN`.
+
+**Testes (07/12):** empresa fictícia 8, grupos inativos, modo sombra, mock da API no host.
+- Com a API respondendo: análise formatada (recomendação, pontuação, resumo, motivos, dados do associado), com placa e CPF extraídos da mensagem e o resumo do card.
+- Com a API fora: pedido novo não recebe nada e tenta de novo; pedido com mais de 10 min recebe o aviso "o sistema de análise não respondeu".
+- O fluxo 21 rodou sem erro e os dados de teste foram apagados.
