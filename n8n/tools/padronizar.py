@@ -6,6 +6,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ajustes_tempo import ajustar_03_tempo, ajustar_07_fechar
 from ajustes_pessoa import ajustar_03_pessoa
 from ajustes_revistoria import ajustar_06_regras, ajustar_06_download, ajustar_11_regras
+import ajustes_escala
+import ajustes_cobertura
 
 SRC, DST = sys.argv[1], sys.argv[2]
 os.makedirs(DST, exist_ok=True)
@@ -353,6 +355,8 @@ def main():
             ajustar_06_download(d)
         if pre == "07":
             ajustar_07_fechar(d)
+        ajustes_escala.aplicar(pre, d)   # filas lotes/consultas, ritmo de envio, tipo human_card
+        ajustes_cobertura.aplicar(pre, d)   # codigo do dia, CNPJ, evento, historico, audio/imagem
         for n in d["nodes"]:
             if n.get("notes") and "CONFIGURAR_ID_FLUXO_13" in n["notes"]:
                 n["notes"] = n["notes"].replace(" Trocar CONFIGURAR_ID_FLUXO_13 pelo id do fluxo 13 importado.", "")
@@ -369,4 +373,6 @@ def main():
         with open(os.path.join(DST, slug + ".json"), "w", encoding="utf-8", newline="\n") as fh:
             json.dump(d, fh, ensure_ascii=False, indent=2)
         print("ok", slug, len(d["nodes"]), "nos")
+    ajustes_escala.gravar_novos(DST)   # 15 e 16: consumidores das filas
+    ajustes_cobertura.gravar_novos(DST)   # 17 codigo do dia, 18 entender midia
 main()

@@ -83,3 +83,27 @@ Regras do repo:
 7. **Saída**: confere controle, cita a mensagem original com placa, envia com limite de ritmo.
 
 Empresa nova não ganha fluxo.
+
+## Requisitos mínimos de infraestrutura
+
+Uma stack (Postgres, Redis, RabbitMQ, Evolution, n8n main + workers, storage) atende **várias empresas ao mesmo tempo**, porque tudo é separado por `company_id` e cada mensagem é atribuída à empresa dona do grupo. O mesmo número de WhatsApp pode atender várias empresas.
+
+Medido no replay de 300 conversas (~470 lotes em 35 min): a stack inteira usou ~2,1 GB de RAM, com CPU abaixo de 5% fora dos picos. O gargalo é a latência da IA e do SGA, não a máquina.
+
+| porte | grupos ativos | máquina (VPS Linux, SSD) | ajustes |
+|---|---|---|---|
+| mínimo (piloto, 1–2 empresas) | até ~30 | 2 vCPU, 4 GB RAM, 40 GB SSD | `N_WORKERS=1`, `N_WORKER_CONCURRENCY=10` |
+| recomendado | até ~150 | 4 vCPU, 8 GB RAM, 80 GB SSD | `N_WORKERS=2`, concurrency 15 (padrão do compose) |
+| grande | 300+ | 8 vCPU, 16 GB RAM, 160 GB SSD, ou Postgres gerenciado à parte | `N_WORKERS=4`, concurrency 20, `max_connections` 300 |
+
+Por empresa, além da máquina:
+- um número de WhatsApp conectado à Evolution. O número pode ser **compartilhado** por várias ou todas as empresas (migração 0015): a empresa de cada mensagem sai do grupo onde ela chegou. Também pode haver um número por empresa;
+- token da Hinova/SGA (`company_sga`);
+- grupos cadastrados em `wa_groups`.
+
+Comum a todas as empresas:
+- chave da OpenAI;
+- domínio com HTTPS para o webhook da Evolution;
+- backup diário do Postgres.
+
+Depois de ~300 grupos, ou para isolar clientes por contrato, sobe-se outra stack igual (um compose por servidor) em vez de crescer uma só.

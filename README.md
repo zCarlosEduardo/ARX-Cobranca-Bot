@@ -18,6 +18,7 @@ Bot de WhatsApp que atende as equipes de consultores das associações de prote�
 | [docs/07-pendencias.md](docs/07-pendencias.md) | Perguntas em aberto e dependências externas |
 | [docs/08-roadmap.md](docs/08-roadmap.md) | Fases, do modo sombra até a autonomia |
 | [empresas/_modelo.json](empresas/_modelo.json) e [empresas/ancore.json](empresas/ancore.json) | Ficha padrão de empresa e a da ANCORE |
+| [apps/config-api/README.md](apps/config-api/README.md) | Tela `/configuracao` e a API que grava a configuração do bot no banco: como rodar e embutir |
 
 ## Resumo em 10 linhas
 

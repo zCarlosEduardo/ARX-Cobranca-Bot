@@ -1,0 +1,101 @@
+{
+  "id": "q16ConsultaFila1",
+  "name": "16 - Consumir fila de consultas",
+  "active": false,
+  "pinData": {},
+  "nodes": [
+    {
+      "parameters": {
+        "queue": "consultas",
+        "options": {
+          "acknowledge": "executionFinishes",
+          "jsonParseBody": true,
+          "onlyContent": true,
+          "parallelMessages": 30,
+          "assertQueue": true,
+          "durable": true
+        }
+      },
+      "id": "fa3c2765-b2cc-5f5b-bc3d-9f1060428b5f",
+      "name": "Fila consultas",
+      "type": "n8n-nodes-base.rabbitmqTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "rabbitmq": {
+          "id": "U7RWoksTSArkrjet",
+          "name": "RabbitMQ account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "w4p5PhrMAZmgNoMa",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/w4p5PhrMAZmgNoMa",
+          "cachedResultName": "11 - Responder consulta"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "ticket_id": "={{ $json.ticket_id }}"
+          },
+          "matchingColumns": [
+            "ticket_id"
+          ],
+          "schema": [
+            {
+              "id": "ticket_id",
+              "displayName": "ticket_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "f46a742f-4765-5816-8b83-731fc05ef723",
+      "name": "Executar 11 - Responder consulta",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Fila consultas": {
+      "main": [
+        [
+          {
+            "node": "Executar 11 - Responder consulta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  }
+}

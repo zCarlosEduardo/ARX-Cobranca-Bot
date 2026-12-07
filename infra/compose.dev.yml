@@ -144,6 +144,10 @@ services:
       BATCH_WINDOW_SECONDS: "15"
       BATCH_RESERVE_QTY: "40"         # lotes reservados por rodada de 5 s (cada um vira uma execucao paralela)
       OUTBOX_RESERVE_QTY: "40"        # envios por rodada; a funcao limita por grupo e por empresa
+      OUTBOX_PER_ROUND: "6"           # max. de mensagens em envio ao mesmo tempo por numero (0012)
+      OUTBOX_PER_MINUTE: "30"         # max. de mensagens por minuto por numero de WhatsApp (0012): protege contra ban
+      TRANSCRIBE_MODEL: ${TRANSCRIBE_MODEL:-gpt-4o-transcribe}   # fluxo 18: audio -> texto
+      VISION_MODEL: ${VISION_MODEL:-gpt-6-luna}                  # fluxo 18: imagem -> tipo e descricao
       STORAGE_PROVIDER: rustfs
       SUMMARY_MODEL: ${SUMMARY_MODEL:-gpt-6-luna}
     volumes: [n8n_data:/home/node/.n8n]

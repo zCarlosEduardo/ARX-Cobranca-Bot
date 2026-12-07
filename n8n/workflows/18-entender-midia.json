@@ -1,0 +1,508 @@
+{
+  "id": "q18EntenderMidia",
+  "name": "18 - Entender midia",
+  "active": false,
+  "pinData": {},
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "batch_id",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "b52c181a-563e-5b8c-8cd7-6791dde95e5f",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT m.id AS message_id, m.type, m.wa_message_id, m.company_id, m.caption, m.text,\n       co.instance AS instancia, g.group_jid, COALESCE(pa.display_name, '') AS quem,\n       COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = m.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url,\n       (SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = m.company_id AND cc.key = 'inspection_vendor_webhook') AS webhook\nFROM messages m\nJOIN companies co ON co.id = m.company_id\nJOIN wa_groups g ON g.company_id = m.company_id AND g.id = m.group_id\nLEFT JOIN participants pa ON pa.company_id = m.company_id AND pa.id = m.participant_id\nWHERE m.batch_id = $1::bigint AND m.type IN ('audio', 'image') AND m.media_analysis IS NULL\nORDER BY m.id LIMIT 10;",
+        "options": {
+          "queryReplacement": "={{ [$json.batch_id] }}"
+        }
+      },
+      "id": "97464ed6-56e4-535f-8c3d-4f15377a43e1",
+      "name": "Mídias do lote",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.evo_url }}/chat/getBase64FromMediaMessage/{{ $json.instancia }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: { key: { id: $json.wa_message_id } }, convertToMp4: false }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "ea965cc9-af5e-5a24-b232-d59c3bd4c80e",
+      "name": "Baixar mídia na Evolution",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        440,
+        0
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mrUahWM22GqqzF3F",
+          "name": "Evolution apikey"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Prepara a análise: áudio vira arquivo para transcrição; imagem vai para o modelo de visão.\nconst c = $('Mídias do lote').item.json;\nconst b = $json.body || {};\nconst b64 = b.base64 || b.data?.base64 || null;\nconst mime = b.mimetype || b.data?.mimetype || (c.type === 'audio' ? 'audio/ogg' : 'image/jpeg');\nif (!b64 || ($json.statusCode && $json.statusCode >= 400)) return { json: { ...c, kind: 'falha', erro: 'download_' + ($json.statusCode || 'sem_resposta') } };\nif (c.type === 'audio') {\n  return { json: { ...c, kind: 'audio', mime }, binary: { audio: { data: b64, mimeType: mime.split(';')[0], fileName: 'audio.' + (/mpeg|mp3/.test(mime) ? 'mp3' : 'ogg') } } };\n}\nconst prompt = 'Você ajuda o atendimento de cobrança de uma associação de proteção veicular. Classifique a imagem enviada por um consultor num grupo de WhatsApp. '\n  + 'Responda só JSON: {\"revistoria\": true|false, \"tipo\": \"veiculo\"|\"comprovante\"|\"boleto\"|\"print_sistema\"|\"documento\"|\"outro\", \"descricao\": \"até 160 caracteres, em português\"}. '\n  + 'revistoria = true só se for foto do veículo (exterior, interior, painel ou hodômetro) para vistoria. Na descrição não escreva CPF, telefone nem dados de cartão; '\n  + 'para comprovante diga o tipo (Pix, boleto, cartão), o valor e a data se aparecerem; para print de sistema diga o que a tela mostra.'\n  + (c.caption ? ' Legenda enviada junto: \"' + String(c.caption).slice(0, 200) + '\".' : '');\nconst req = { model: $env.VISION_MODEL || 'gpt-6-luna', max_completion_tokens: 300, response_format: { type: 'json_object' },\n  messages: [{ role: 'user', content: [{ type: 'text', text: prompt }, { type: 'image_url', image_url: { url: 'data:' + mime.split(';')[0] + ';base64,' + b64, detail: 'low' } }] }] };\nreturn { json: { ...c, kind: 'image', mime, req } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "3256562b-03b1-5c51-b6bb-384c6fa32000",
+      "name": "Preparar análise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "audio",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "fea7a5c5-c98a-5927-beaa-cde08452cc54"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "audio"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.kind }}",
+                    "rightValue": "image",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "12b5ee60-68df-5886-be68-bbb4f0a2c056"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "image"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "falha"
+        }
+      },
+      "id": "c6f7b43a-0cbd-5914-a7cf-260c5376c680",
+      "name": "Tipo da mídia",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        880,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "audio"
+            },
+            {
+              "name": "model",
+              "value": "={{ $env.TRANSCRIBE_MODEL || 'gpt-4o-transcribe' }}"
+            },
+            {
+              "name": "language",
+              "value": "pt"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "5385c1a1-084f-5e83-bf05-547147948d90",
+      "name": "Transcrever áudio",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        -120
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.req) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "7159ebbe-696e-5bea-bec9-08c0d6d528e4",
+      "name": "Ler imagem",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1100,
+        0
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Junta o resultado (transcrição ou leitura da imagem) num texto curto para o contexto do 03.\nconst c = $('Preparar análise').item.json;\nconst r = $json;\nlet analise, texto = null, revistoria = false;\nif (c.kind === 'audio') {\n  const t = String(r.text || '').trim();\n  analise = t ? { kind: 'audio', transcricao: t.slice(0, 2000), modelo: $env.TRANSCRIBE_MODEL || 'gpt-4o-transcribe' } : { kind: 'audio', erro: 'transcricao_vazia' };\n  if (t) texto = '[áudio transcrito] ' + t.slice(0, 1500);\n} else if (c.kind === 'image') {\n  let j = null; try { j = JSON.parse(r.choices?.[0]?.message?.content || ''); } catch (e) { j = null; }\n  if (j && typeof j === 'object') {\n    revistoria = j.revistoria === true;\n    const desc = String(j.descricao || '').replace(/\\s+/g, ' ').trim().slice(0, 200);\n    analise = { kind: 'image', revistoria, tipo: String(j.tipo || 'outro'), descricao: desc };\n    texto = '[imagem: ' + (revistoria ? 'foto do veículo para revistoria' : (desc || j.tipo || 'imagem')) + ']' + (c.caption ? ' ' + c.caption : '');\n  } else analise = { kind: 'image', erro: 'leitura_falhou' };\n} else analise = { kind: c.type, erro: c.erro || 'falha' };\nreturn { json: { message_id: c.message_id, company_id: c.company_id, analise, texto, revistoria, webhook: c.webhook || null,\n  group_jid: c.group_jid, quem: c.quem, wa_message_id: c.wa_message_id, mime: c.mime || null } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "43793d00-e4f8-583f-bf50-2a76145c1a92",
+      "name": "Montar análise",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1320,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE messages SET media_analysis = $2::jsonb, text = COALESCE(text, NULLIF($3::text, ''))\nWHERE id = $1::bigint\nRETURNING id AS message_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.message_id, JSON.stringify($json.analise), $json.texto ?? ''] }}"
+        }
+      },
+      "id": "8deb202b-d779-5883-ab3c-d0089abeed8d",
+      "name": "Gravar análise na mensagem",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1540,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5b381388-c214-5f1e-b836-39e7e5339ccf",
+              "leftValue": "={{ !!($('Montar análise').item.json.revistoria && $('Montar análise').item.json.webhook) }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "6f23ea7b-85e3-5734-86be-69fc50472405",
+      "name": "Revistoria com sistema terceiro?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1760,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $('Montar análise').item.json.webhook }}",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ origem: 'cobranca-bot', company_id: $('Montar análise').item.json.company_id,\n  grupo: $('Montar análise').item.json.group_jid, solicitante: $('Montar análise').item.json.quem,\n  message_id: $('Montar análise').item.json.message_id, wa_message_id: $('Montar análise').item.json.wa_message_id,\n  mimetype: $('Montar análise').item.json.mime, descricao: $('Montar análise').item.json.analise.descricao,\n  base64: $('Baixar mídia na Evolution').item.json.body?.base64 }) }}",
+        "options": {
+          "timeout": 30000
+        }
+      },
+      "id": "3175eaf0-93ce-559e-84de-adc1aca4399a",
+      "name": "Enviar ao sistema de revistoria",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1980,
+        -80
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "return [{ json: { ok: true, midias: $input.all().length } }];"
+      },
+      "id": "8e501cd8-e22f-5c5f-a272-4820e9958c1b",
+      "name": "Concluir (saída única)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2200,
+        0
+      ]
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Mídias do lote",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mídias do lote": {
+      "main": [
+        [
+          {
+            "node": "Baixar mídia na Evolution",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baixar mídia na Evolution": {
+      "main": [
+        [
+          {
+            "node": "Preparar análise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar análise": {
+      "main": [
+        [
+          {
+            "node": "Tipo da mídia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tipo da mídia": {
+      "main": [
+        [
+          {
+            "node": "Transcrever áudio",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ler imagem",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar análise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcrever áudio": {
+      "main": [
+        [
+          {
+            "node": "Montar análise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler imagem": {
+      "main": [
+        [
+          {
+            "node": "Montar análise",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar análise": {
+      "main": [
+        [
+          {
+            "node": "Gravar análise na mensagem",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Gravar análise na mensagem": {
+      "main": [
+        [
+          {
+            "node": "Revistoria com sistema terceiro?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Revistoria com sistema terceiro?": {
+      "main": [
+        [
+          {
+            "node": "Enviar ao sistema de revistoria",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Concluir (saída única)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar ao sistema de revistoria": {
+      "main": [
+        [
+          {
+            "node": "Concluir (saída única)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  }
+}

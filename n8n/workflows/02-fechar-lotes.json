@@ -95,42 +95,27 @@
     },
     {
       "parameters": {
-        "workflowId": {
-          "__rl": true,
-          "value": "6hOucABpjnL5GRCZ",
-          "mode": "list",
-          "cachedResultUrl": "/workflow/6hOucABpjnL5GRCZ",
-          "cachedResultName": "03 - Processar lote (IA)"
-        },
-        "workflowInputs": {
-          "mappingMode": "defineBelow",
-          "value": {
-            "batch_id": "={{ $json.batch_id }}"
-          },
-          "matchingColumns": [],
-          "schema": [
-            {
-              "id": "batch_id",
-              "displayName": "batch_id",
-              "required": false,
-              "defaultMatch": false,
-              "display": true,
-              "canBeUsedToMatch": true,
-              "type": "string"
-            }
-          ],
-          "attemptToConvertTypes": true,
-          "convertFieldsToString": false
-        },
-        "mode": "each",
+        "queue": "lotes",
+        "sendInputData": false,
+        "message": "={{ JSON.stringify({ batch_id: $json.batch_id }) }}",
         "options": {
-          "waitForSubWorkflow": false
+          "durable": true,
+          "assertQueue": true
         }
       },
-      "id": "6058425b-6f26-47fc-bfca-eb776b35fe07",
-      "name": "Processar lote (fluxo 03)",
-      "type": "n8n-nodes-base.executeWorkflow",
-      "typeVersion": 1.2,
+      "id": "7857996c-32e6-5ca4-9291-fbcbe364acd2",
+      "name": "Publicar lote (fila lotes)",
+      "type": "n8n-nodes-base.rabbitmq",
+      "typeVersion": 1.1,
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "rabbitmq": {
+          "id": "U7RWoksTSArkrjet",
+          "name": "RabbitMQ account"
+        }
+      },
       "position": [
         1136,
         -208
@@ -176,7 +161,7 @@
       "main": [
         [
           {
-            "node": "Processar lote (fluxo 03)",
+            "node": "Publicar lote (fila lotes)",
             "type": "main",
             "index": 0
           }

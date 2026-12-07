@@ -6,6 +6,7 @@
     "up": "docker compose --env-file .env -f infra/compose.dev.yml up -d",
     "down": "docker compose --env-file .env -f infra/compose.dev.yml down",
     "dev": "npm run dev -w apps/web",
+    "config-api": "npm run dev -w apps/config-api",
     "test": "npm run test -w packages/core",
     "db:generate": "npm run generate -w packages/db",
     "db:migrate": "npm run migrate -w packages/db"

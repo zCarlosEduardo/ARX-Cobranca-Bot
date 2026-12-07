@@ -1,0 +1,140 @@
+{
+  "id": "q15LotesFilaN8n1",
+  "name": "15 - Consumir fila de lotes",
+  "active": false,
+  "pinData": {},
+  "nodes": [
+    {
+      "parameters": {
+        "queue": "lotes",
+        "options": {
+          "acknowledge": "executionFinishes",
+          "jsonParseBody": true,
+          "onlyContent": true,
+          "parallelMessages": 30,
+          "assertQueue": true,
+          "durable": true
+        }
+      },
+      "id": "a2920c1f-4992-537f-8182-d124d2a71d4a",
+      "name": "Fila lotes",
+      "type": "n8n-nodes-base.rabbitmqTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ],
+      "credentials": {
+        "rabbitmq": {
+          "id": "U7RWoksTSArkrjet",
+          "name": "RabbitMQ account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "6hOucABpjnL5GRCZ",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/6hOucABpjnL5GRCZ",
+          "cachedResultName": "03 - Processar lote (IA)"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "batch_id": "={{ $json.batch_id }}"
+          },
+          "matchingColumns": [
+            "batch_id"
+          ],
+          "schema": [
+            {
+              "id": "batch_id",
+              "displayName": "batch_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        }
+      },
+      "id": "a6c87a78-d287-597b-afd9-1125206190f7",
+      "name": "Executar 03 - Processar lote (IA)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        260,
+        0
+      ],
+      "onError": "continueErrorOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT fail_batch($1::bigint, $2::text) AS result;",
+        "options": {
+          "queryReplacement": "={{ [$('Fila lotes').item.json.batch_id, String($json.error?.message ?? $json.error ?? 'erro no fluxo 03')] }}"
+        }
+      },
+      "id": "f045afbd-c315-5127-9d4d-2cec7a4dbb21",
+      "name": "Devolver lote para a fila (fail_batch)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        520,
+        120
+      ],
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 2000,
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Fila lotes": {
+      "main": [
+        [
+          {
+            "node": "Executar 03 - Processar lote (IA)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Executar 03 - Processar lote (IA)": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Devolver lote para a fila (fail_batch)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  }
+}

@@ -291,7 +291,7 @@
     "timezone": "America/Sao_Paulo",
     "saveManualExecutions": false,
     "saveDataErrorExecution": "all",
-    "saveDataSuccessfulExecution": "all",
+    "saveDataSuccessfulExecution": "none",
     "errorWorkflow": "hGwryb4Wx8GIuiC0"
   },
   "versionId": "d4279b76-0c06-4fbe-b7b4-ccf40dd10436",

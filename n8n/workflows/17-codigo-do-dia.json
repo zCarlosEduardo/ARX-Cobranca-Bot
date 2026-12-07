@@ -1,0 +1,262 @@
+{
+  "id": "q17CodigoDoDia01",
+  "name": "17 - Codigo do dia",
+  "active": false,
+  "pinData": {},
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "origem"
+            }
+          ]
+        }
+      },
+      "id": "60a3bfe5-29dc-5ab9-8c8d-4de2fefa0200",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "5 6-20 * * *"
+            }
+          ]
+        }
+      },
+      "id": "851c7e58-528b-58c8-9a02-52d4b4c9452e",
+      "name": "Todo dia (guardar histórico)",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        160
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT code FROM daily_codes WHERE day = (now() AT TIME ZONE 'America/Sao_Paulo')::date;",
+        "options": {}
+      },
+      "id": "7aa8be76-dbf7-5c71-b466-f61771b998d0",
+      "name": "Código de hoje (cache)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "alwaysOutputData": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "a0508f5c-1874-5f66-a307-ec0340a9aa68",
+              "leftValue": "={{ !!$json.code }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "923d0820-f922-5022-a9ed-ca423252205f",
+      "name": "Tem no cache?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "return { json: { codigo_ok: true, codigo_dia: $json.code, codigo_erro: null, origem: 'cache' } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "f7ca1b5a-de7c-517a-a5c7-200c83d5f522",
+      "name": "Saída (cache)",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "url": "https://codigododia.arxadm.com.br/",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "text"
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "37c2cc1d-9e3d-5485-9f03-192928c0659e",
+      "name": "Ler o site do código",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        660,
+        120
+      ],
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 2000
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lê o \"código do dia\" do site (HTML simples). Sem a data de hoje => erro (nunca repassar código velho).\nconst r = $json;\nconst html = String(r.body || r.data || '');\nconst falha = (e) => ({ json: { ok: false, code: '', erro: e } });\nif (!html || (r.statusCode && r.statusCode >= 400)) return falha('http_' + (r.statusCode || 'sem_resposta'));\nconst m = html.match(/aria-label=\"C[óo]digo do dia:\\s*([^\"]+)\"/i);\nconst codigo = m ? m[1].trim() : '';\nif (!/^[A-Za-z0-9\\-]{1,12}$/.test(codigo)) return falha('codigo_nao_encontrado');\nconst hoje = new Intl.DateTimeFormat('pt-BR', { timeZone: 'America/Sao_Paulo', day: '2-digit', month: '2-digit', year: 'numeric' }).format(new Date());\nconst bloco = (html.match(/date-badge[^>]*>([\\s\\S]{0,200}?)<\\//i) || [])[1] || html;\nconst dt = (bloco.match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})/) || html.match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})/) || []);\nif (!dt[0]) return falha('data_nao_encontrada');\nif (dt[0] !== hoje) return falha('data_diferente_de_hoje');\nreturn { json: { ok: true, code: codigo, erro: '' } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "2011e91a-6bf7-55bf-9cc2-e228234d06c9",
+      "name": "Extrair código",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        880,
+        120
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH x AS (SELECT $1::boolean AS ok, NULLIF($2::text, '') AS code, NULLIF($3::text, '') AS erro),\nins AS (\n  INSERT INTO daily_codes (day, code)\n  SELECT (now() AT TIME ZONE 'America/Sao_Paulo')::date, x.code FROM x WHERE x.ok AND x.code IS NOT NULL\n  ON CONFLICT (day) DO UPDATE SET code = EXCLUDED.code, fetched_at = now()\n  RETURNING code)\nSELECT x.ok AS codigo_ok, COALESCE((SELECT code FROM ins), x.code) AS codigo_dia, x.erro AS codigo_erro, 'site' AS origem FROM x;",
+        "options": {
+          "queryReplacement": "={{ [$json.ok, $json.code, $json.erro] }}"
+        }
+      },
+      "id": "6dcd3adc-4a83-571c-9508-46b9d818aeef",
+      "name": "Guardar código do dia",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1100,
+        120
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Código de hoje (cache)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Todo dia (guardar histórico)": {
+      "main": [
+        [
+          {
+            "node": "Código de hoje (cache)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Código de hoje (cache)": {
+      "main": [
+        [
+          {
+            "node": "Tem no cache?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem no cache?": {
+      "main": [
+        [
+          {
+            "node": "Saída (cache)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Ler o site do código",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler o site do código": {
+      "main": [
+        [
+          {
+            "node": "Extrair código",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extrair código": {
+      "main": [
+        [
+          {
+            "node": "Guardar código do dia",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  }
+}

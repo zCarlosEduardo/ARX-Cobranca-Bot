@@ -110,3 +110,334 @@ Configuráveis em `company_config`; sem a chave vale o comportamento anterior. A
 
 - **Aprovação:** o poller do 11 (agora a cada 1 min) retoma o ticket `awaiting_inspection` quando alguma `inspections.status = 'approved'` e refaz a consulta com `goal = after_inspection`. Quem marca `approved` hoje é o painel ou o banco; o bot ainda não lê "aprovada" no WhatsApp.
 - Se a busca de boletos falhar, a regra do "sem boleto" não é aplicada (cai no fluxo anterior).
+
+## 11. Escala para 100+ grupos no n8n gratuito (07/12/2026)
+
+**Conclusão:** o n8n Community (self-hosted, gratuito) aguenta. O modo fila com workers é gratuito. Nenhum fluxo usa recurso pago: não há `$vars`, external secrets nem log streaming.
+
+- **Volume:** 100 grupos dão cerca de 10 mil mensagens por dia, com pico de cerca de 80 por minuto nos dias 6, 10 e 25.
+- **Latência:** a resposta do bot leva de 25 a 70 s.
+- **Equipe hoje** (export do grupo de cobrança, ago–nov/2026):
+  - primeira resposta: mediana de 1 min;
+  - do pedido ao boleto: mediana de 5,6 min e p90 de cerca de 80 min.
+
+Os limites estavam na forma de montar os fluxos, não no plano do n8n. Corrigido:
+
+| Problema | Correção |
+|---|---|
+| O 02 chamava o 03 por "Executar workflow". No modo fila, o sub-fluxo roda no mesmo worker, então os 40 lotes de uma rodada (com IA e SGA) ficavam num só worker | O 02 publica `{batch_id}` na fila RabbitMQ `lotes`. O novo fluxo **15** consome com `parallelMessages = 30` e chama o 03. Cada lote vira uma execução própria, distribuída entre os workers |
+| O 03 chamava o 11 do mesmo jeito | O 03 publica `{ticket_id}` na fila `consultas`. O novo fluxo **16** chama o 11. O poller de 1 min do 11 continua como rede de segurança |
+| `fail_batch` nunca era chamado: um lote com erro esperava 10 min pelo `recover_stuck` | O 15 tem saída de erro que chama `fail_batch` e devolve o lote na hora (até 5 tentativas) |
+| O limite de 6 envios por rodada não contava as rodadas sobrepostas do 05 (risco de ban) | **0012**: `reserve_outbox(qtd, por_vez, por_minuto)` com trava. Conta as reservadas e as enviadas nos últimos 60 s por número. Configurado por `OUTBOX_PER_ROUND=6` e `OUTBOX_PER_MINUTE=30` |
+| Outbox crescia para sempre e as consultas por tipo varriam a tabela | **0012**: índices `ix_outbox_type`, `ix_outbox_sent`, `ix_outbox_reserved` e `ix_outbox_purge`. `purge_old_data(..., p_outbox_days = 30)` apaga o outbox já finalizado |
+| O card para a equipe era gravado como `registration_group_notice` | Novo tipo `human_card` (0012). O 05 registra o evento `forwarded` para ele. O 07 escala falhas dele |
+| 03, 11, 12, 13 e 14 guardavam toda execução bem-sucedida (prompts e PDFs no banco do n8n) | Agora guardam só as execuções com erro. A decisão de cada lote continua em `batches.decision` |
+
+Tudo é reproduzível com `n8n/tools/ajustes_escala.py`, que também é chamado pelo `padronizar.py`.
+
+**Como ativar:**
+1. Aplicar a 0012.
+2. Importar 02, 03, 05, 07, 11, 15 e 16.
+3. Conferir as credenciais `RabbitMQ account` e `Postgres account` nos fluxos 15 e 16.
+4. Ativar o 15 e o 16 **antes** do 02.
+
+As filas `lotes` e `consultas` são criadas pelos próprios nós (duráveis).
+
+**Não mudou:**
+- **Binário no banco:** o n8n não aceita `filesystem` no modo fila, e o S3 é pago.
+- **Main único:** o failover é Enterprise. Mitigação: `restart: unless-stopped` e alerta de saúde.
+- **Polling de 5 s:** com o histórico desligado, o custo é baixo.
+- **Fila `entrada` do 01:** usa `executionFinishesSuccessfully`. Em erro o n8n faz `nack` com requeue, então uma mensagem que sempre falha volta para a fila sem parar. Uma fila de dead-letter exige recriar a fila `entrada` como quorum com `delivery-limit`. Fazer junto com o próximo ajuste da Evolution.
+
+**Escala de envio:**
+- Com um só número para 100 grupos, 30 mensagens por minuto dá conta de cerca de 15 pedidos por minuto (aviso + resposta).
+- Em pico acima disso, as mensagens esperam na fila em vez de arriscar o número.
+- Alternativas: desligar o aviso de recebimento (`notice_enabled=false`) quando a resposta sai em menos de 1 min, ou usar mais de um número.
+
+**Cobertura das mensagens reais**, com base no export (3.799 mensagens de quem pede):
+- 45% são cortesia ou mídia avulsa.
+- Das cerca de 2.100 com conteúdo:
+  - ~45% o bot resolve sozinho;
+  - ~40% resolve em parte (coleta e passa ao humano);
+  - ~15% não trata: pedido antigo, CNPJ, código do dia, outra associação, evento, áudio, imagem ou PDF com conteúdo.
+
+As próximas alavancas estão na Fase B do plano, nesta ordem:
+1. Cancelamento de contrato no modelo.
+2. Retorno da Innovare.
+3. Leitura de imagem, PDF e áudio.
+4. Vídeo que chega antes do pedido.
+5. Novos temas.
+6. Histórico de 90 dias.
+
+**Aplicado no ambiente local em 07/12/2026:**
+- 0012 aplicada.
+- 02, 03, 05, 07, 11, 15 e 16 importados e publicados.
+- n8n e workers recriados com `OUTBOX_PER_*`.
+- Teste: `{batch_id: 999999999}` publicado em `lotes` → 15 → 03 com sucesso, ack feito.
+- Backup dos fluxos anteriores: exportado antes da importação, fora do repositório.
+- Atenção: o nó RabbitMQ só cria a fila com `assertQueue: true` explícito. Sem esse valor ele só confere a fila e falha com `NOT_FOUND`. O `ajustes_escala.py` já grava o valor.
+- Observado: as filas `evolution.*` (`messages.upsert`, `send.message`...) acumulam mensagens sem consumidor. O bot lê só a `entrada`. Desligar os eventos que não são usados ou pôr TTL nessas filas.
+
+## 12. Cobertura dos casos que o bot não tratava (07/12/2026)
+
+Decisões do Carlos sobre os ~15% não tratados. Implementado em `n8n/tools/ajustes_cobertura.py` (também chamado pelo `padronizar.py`) e na migração **0013**.
+
+| Caso | Como ficou |
+|---|---|
+| **Pedido antigo** | O 03 monta um **HISTÓRICO DO ASSOCIADO** com os pedidos dos últimos 90 dias, achados pela placa, CPF ou CNPJ da mensagem (HMAC) ou pela mensagem citada. Traz o que foi pedido, o estado, a última resposta do robô e a da equipe. Com a resposta no histórico, a nova ação `responder` responde (sai pelo caminho da saudação). Sem resposta ou ainda com a equipe, vai para humano no **ticket antigo**, com resumo para a equipe. Sem associado, pede placa, CPF ou CNPJ |
+| **CPF x CNPJ** | O CNPJ de 14 dígitos tem regex e dígito verificador próprios, e a máscara `[CNPJ final NN]` não se confunde mais com CPF. O identificador `cnpj` existe no ticket (0013). O 06 consulta o SGA pelo mesmo caminho do CPF (`associado/buscar/{documento}`). **Confirmar com a Hinova que a rota aceita CNPJ** |
+| **Código do dia** | Novo fluxo **17**. Lê o site uma vez por dia (confere se a data é a de hoje) e guarda em `daily_codes`. A nova ação `codigo_do_dia` do 03 responde só "O código do dia de hoje é X.", nunca o site. O 11 (revistoria) também passou a usar o 17 |
+| **Outra associação** | "esse é da Protegercar" fecha o pedido aberto com `cancelar_pedido` e uma resposta curta. Sem pedido aberto, é ignorado. O bot nunca consulta associado de outra associação. Caso real: linha 4572 do export, em 03/09/2026 |
+| **Evento / guincho** | Novo tema `evento` (acidente, roubo, pane, guincho...). O card sai como **URGENTE** no grupo com papel `events` (ou `attendance`, se não houver), com quem pediu, o resumo e as mensagens. A IA responde ao consultor e pede, se faltar, a placa e o local |
+| **Áudio e imagem** | Novo fluxo **18**, que roda antes do 03 ler o lote. O áudio é transcrito (`TRANSCRIBE_MODEL`). A imagem é descrita e classificada (`VISION_MODEL`) como revistoria, comprovante, boleto, print ou documento. O texto entendido vai para `messages.text`, então a IA, o card e os resumos enxergam. Foto de revistoria vai para o **sistema terceiro** em `company_config.inspection_vendor_webhook`, por POST com JSON e base64. Sem essa chave, só é classificada. Falha no 18 não trava o lote |
+
+**Testado:**
+- Preparar e Validar rodados em Node com entradas simuladas: CNPJ e CPF separados e validados, histórico no prompt, `responder`, `codigo_do_dia`, evento e outra associação.
+- SQL do contexto, do card, do 17 e do 18 no Postgres local, com rollback.
+
+**Não testado de ponta a ponta:** transcrição, leitura de imagem e envio ao sistema terceiro. Dependem da chave da OpenAI e dos modelos disponíveis na conta.
+
+**Para ativar:**
+1. Aplicar a 0013.
+2. Importar 03, 06, 11, 17 e 18. Publicar 17 e 18 antes do 03 e do 11.
+3. Se houver, cadastrar o grupo de eventos com papel `events`.
+4. Se quiser o sistema de revistoria, gravar a URL em `company_config`:
+   ```sql
+   INSERT INTO company_config (company_id, key, value) VALUES (<id>, 'inspection_vendor_webhook', '"https://..."');
+   ```
+
+### 12.1 Novo contrato vai para a cobrança terceirizada (07/12/2026)
+No teste real (ticket 10, ativação da placa de teste), o débito passava de `new_contract_after_days` e a resposta foi "encaminhei seu pedido de ativação à equipe responsável". O certo é ir para a **cobrança terceirizada**.
+
+- **06 · Escolher boleto:** atraso acima do limite de novo contrato devolve `encaminhar_terceirizada` com motivo `novo_contrato`, sem revistoria. Antes devolvia `humano`.
+- **11 · Aviso ao grupo da terceirizada:** diz "precisa de NOVO CONTRATO", se o pedido é de ativação ou de boleto e há quantos dias está o débito mais antigo. Não diz que a revistoria foi aprovada.
+- **11 · Resposta ao consultor:**
+  - A IA explica que o caso exige novo contrato e foi encaminhado à **cobrança terceirizada**, que dará o retorno.
+  - Se a IA falhar, entra um texto pronto com o mesmo sentido.
+  - Os textos de "encaminhado" e "já encaminhado" passaram a dizer "cobrança terceirizada".
+- **Trava e ticket:** vale a mesma trava de 24 h por associado do encaminhamento normal. O ticket fecha como `replied` / `forwarded_outsourced`. Não abre card humano.
+- **Correção de passagem:** quando a IA falha num caso humano, o texto pronto do motivo (inativo, sem boleto…) era sobrescrito pelo genérico "Pedido encaminhado à equipe responsável". Agora o texto do motivo vale.
+
+Gerado por `ajustar_06_novo_contrato` e `ajustar_11_novo_contrato` em `ajustes_cobertura.py`. Testado em Node com o pacote simulado (atraso de 150 dias, ativação), incluindo a regressão do encaminhamento normal pós-revistoria. Para ativar, basta importar e publicar o 06 e o 11. Não há migração.
+
+### 12.2 Inadimplente antigo não é mais "ativa amanhã" (07/12/2026)
+Teste real com a placa AWT7J84: o bot respondeu "não há boleto em aberto, passa para ativa no dia seguinte", mas o veículo tem um boleto **aberto de 2025**.
+
+**Causa:** a busca de boletos voltava só `boleto_lookback_days` (365 dias, em janelas de 85 dias por causa do limite de 90 dias da API). A API não devolveu nenhum boleto no período, nem pago, e o 06 tratou isso como "sem boleto aberto".
+
+O associado pode ficar inadimplente por anos, quando nunca pagou nem pediu inativação.
+
+**O que mudou no 06:**
+- **Busca mais longa para inadimplente:** volta `inadimplente_lookback_days`, que por padrão é 3650 dias (10 anos), em até 43 chamadas ao SGA. O associado ativo continua com 365 dias.
+- **Ativação automática** só quando a API devolveu algum boleto no período (pago, cancelado…) e nenhum aberto, ou seja, o débito acabou de ser pago.
+- **Inadimplente sem nenhum boleto em 10 anos:** vai para humano (`sem_boleto`, detalhe `sem_historico_boletos`). Não promete ativação.
+- **Boleto aberto antigo achado:** com mais de `new_contract_after_days`, vai para a cobrança terceirizada por novo contrato (12.1).
+
+**Custo:** uma consulta de inadimplente faz até 43 chamadas em sequência e pode levar de 15 a 30 s a mais.
+- Para reduzir, gravar `inadimplente_lookback_days` menor em `company_config`, por exemplo 1825 dias (5 anos).
+
+Testado em Node:
+- boleto aberto de mar/2025 vai para a terceirizada por novo contrato;
+- nenhum boleto vai para humano;
+- último boleto pago vai para "ativa amanhã".
+
+Importado e publicado no n8n local (06 e 11).
+
+### 12.3 Pedido repetido não vira "cobrança de retorno" (07/12/2026)
+**O que aconteceu no teste real (AWT7J84):**
+- Às 09:52, a consulta respondeu certo: novo contrato, com o pedido encaminhado à cobrança terceirizada.
+- Às 09:53, o consultor repetiu "Manda o boleto do associado AWT7J84". A IA viu o pedido anterior no HISTÓRICO DO ASSOCIADO e o tratou como cobrança de retorno.
+- O bot mandou um card para a equipe e respondeu "Já pedi à equipe responsável que verifique o retorno".
+
+**O que mudou:**
+- **03 · Validar decisões:**
+  - Quando a IA escolhe `humano` num pedido antigo ou já respondido e a mensagem tem um identificador (placa, CPF ou CNPJ) e pede boleto, situação ou ativação, vira `consultar`, com motivo `pedido_repetido`.
+  - Mensagens que falam de retorno, demora, novidade, comprovante ou pagamento continuam indo para a equipe.
+- **03 · Prompt:** a regra 14 passou a dizer que repetir o pedido é um pedido novo.
+- **11 · Resposta:** a nova consulta cai na trava de 24 h e responde "já encaminhado". Com motivo `novo_contrato`, a resposta diz que o caso exige novo contrato e que já foi para a cobrança terceirizada. A IA escreve o texto; se ela falhar, entra um texto pronto com o mesmo sentido.
+
+**Testes em Node:**
+- Pedido repetido com placa vira `consultar`.
+- "Já tiveram retorno do boleto do …?", pedido sem placa e pedido com ticket aguardando dados continuam como antes.
+
+O 03 e o 11 foram importados e publicados.
+
+### 12.4 Boleto do mês e "já tiveram retorno?" sem resposta (07/12/2026)
+**Teste real 1: associado ativo, CPF final 91.** O pedido foi "tem boleto em aberto? se sim me manda".
+- **O que o bot respondeu:** "o prazo de emissão do boleto em aberto já venceu", e mandou um card para a equipe.
+- **O que havia no SGA:** dois boletos ABERTOS, um de 04/11 (com o prazo de emissão vencido) e o do mês, que vence em 10/12.
+- **Causa:** a busca terminava em hoje e não via boleto a vencer. Testei na API: com data final futura, o boleto de 10/12 aparece.
+- **Correção (06 · Janelas):** a primeira janela vai até hoje + 45 dias. O ativo recebe o boleto aberto mais novo (o do mês).
+- **Correção (06 · Escolher boleto):** para inadimplente, boleto só a vencer não conta como débito. Com algum boleto no histórico e nada vencido, continua "ativa amanhã".
+
+**Teste real 2: "Já tiveram retorno do boleto do AWT7J84?" ficou sem resposta.**
+- **Causa:** a IA escolheu `humano` e escreveu a placa na resposta. O 03 descarta resposta com placa ou CPF (`resposta_invalida`) e nada entrava no lugar, então só saiu o card para a equipe.
+- **Correção (03 · Validar decisões):** quando a resposta de um `humano` é descartada, entra um texto pronto.
+  - Se o pedido antigo foi para a terceirizada (`forwarded_outsourced`): "Esse pedido foi encaminhado à cobrança terceirizada, que dá o retorno. Já pedi à equipe que confira com eles e te atualize."
+  - Nos outros casos: "Já pedi à equipe responsável que verifique esse pedido e dê o retorno para você."
+- O histórico no prompt agora passa o resultado do ticket para o Validar.
+
+**Testes em Node:**
+- Ativo recebe o boleto de 10/12.
+- Inadimplente só com boleto a vencer vai para "ativa amanhã".
+- "Já tiveram retorno…" recebe o texto da terceirizada.
+
+O 03 e o 06 foram importados e publicados.
+
+### 12.5 Contexto da conversa, código de outro dia, "validar novamente", "próximo" e dúvida (07/12/2026)
+Teste real das 10:38 às 10:42. A causa principal era que **a IA não via o que o robô tinha respondido**. Ela recebia só as mensagens da pessoa. Por isso "me manda o próximo", logo depois de "Há mais 1 boleto(s) em aberto. Informe se deseja o próximo.", virou código do dia.
+
+| Caso | Antes | Agora |
+|---|---|---|
+| **Conversa** | A IA via só as mensagens da pessoa nas últimas 2 h | O 03 · Montar contexto traz a **CONVERSA** desta pessoa com o robô, em ordem, das últimas 2 h, sem o código Pix. O prompt manda ler a última resposta do robô antes de interpretar respostas curtas ("próximo", "e o outro?", "pode mandar", "sim") |
+| **"Me manda o próximo"** | Código do dia | Consulta de novo o mesmo associado com `goal: next_slip`. O 06 manda o **segundo boleto aberto mais novo** |
+| **Código de ontem ou de amanhã** | Ia para a equipe | Só existe o código de hoje. Resposta: "o dos dias anteriores não vale mais e o de amanhã ainda não foi gerado. O código do dia de hoje é X". Se o código de hoje já saiu no mesmo lote, vai só a explicação. O fluxo 17 já guardava e devolvia só o código do dia atual |
+| **"Poderia validar novamente?"** | Virava observação para a equipe | Consulta de novo o associado do pedido citado ou o último que a pessoa consultou, sem perguntar "é o mesmo?" |
+| **"Já tiveram retorno?"** de pedido que foi para a terceirizada | Resposta genérica | "Esse pedido foi encaminhado à cobrança terceirizada, que dá o retorno. Já pedi à equipe que confira com eles e te atualize." |
+| **Dúvida da IA** | `humano` ("qualquer coisa de que você não tenha certeza") | `pedir_dados` com `faltando: esclarecimento`: uma pergunta curta oferecendo as opções vistas na conversa. `humano` fica só para pedido entendido que depende da equipe. Sem texto da IA, vai "Não entendi bem: pode me dizer o que precisa e de qual associado (placa ou CPF)?" |
+
+Testado em Node com as mensagens reais do teste: as seis decisões e o 06 escolhendo o segundo boleto. O SQL da conversa foi rodado no banco com o lote do "próximo". O 03 e o 06 foram importados e publicados.
+
+**Limite conhecido:** o "próximo" pega o segundo boleto aberto mais novo. Se o link dele já expirou (caso do boleto de 04/11), o 06 continua mandando para a equipe gerar um novo.
+
+### 12.6 Agradecimento recebe resposta (07/12/2026)
+Antes, "obrigado" e "valeu" eram ignorados e o consultor ficava sem resposta. Agora, quando o agradecimento vem depois de uma resposta do robô **a essa pessoa**, na última hora, o 03 responde com uma cortesia curta. São três textos, que se alternam:
+- "Disponha! Qualquer coisa, estamos à disposição."
+- "Por nada! Posso ajudar em algo mais?"
+- "Imagina! Se precisar de mais alguma coisa, é só chamar."
+
+**Continua sem resposta:**
+- agradecimento entre consultores, quando o robô não respondeu a essa pessoa;
+- agradecimento depois de mais de 1 h;
+- segundo agradecimento logo depois da cortesia;
+- "ok", figurinha e risada.
+
+Testado em Node com oito casos. O 03 foi importado e publicado.
+
+### 12.7 Dois pedidos na mesma mensagem, vários associados e loop de agradecimento (07/12/2026)
+- **Dois pedidos na mesma mensagem.** Exemplo: "dados do associado da placa PDF0001, e o código do dia de ontem".
+  - Antes, cada mensagem só podia entrar em uma decisão, e a consulta se perdia.
+  - Agora a mesma mensagem pode servir a ações diferentes, como consultar e código do dia. Cortesia e ignorar não entram nessa regra.
+  - Se a IA devolver só o código, o Validar cria a consulta que faltou, quando a mensagem tem placa, CPF ou CNPJ e pede dados, situação ou boleto.
+- **Vários associados na mesma mensagem.** Até 6 associados, cada um vira uma consulta e um ticket próprio. Antes o limite era 3.
+- **Loop de agradecimento.** "Somente, obrigado!", "ceto obrigado!" e "Entendi, obrigado de verdade!" escapavam da regra, e a IA respondia sempre.
+  - Agora qualquer agradecimento curto, sem pergunta nem pedido, é reconhecido.
+  - Se a última resposta do robô já foi uma cortesia ("disponha", "por nada", "à disposição", "algo mais?"), o agradecimento é ignorado.
+
+Testado em Node:
+- a mensagem do teste, com três ordens diferentes de resposta da IA;
+- 3 e 5 placas;
+- os quatro agradecimentos do teste;
+- "Bom dia! tudo bem?".
+
+O 03 foi importado e publicado.
+
+## 12.8 Replay do histórico real (300 conversas, modo sombra)
+
+Ferramenta: `n8n/tools/replay_historico.py` (`preparar`, `rodar`, `relatorio`, `limpar`). Os resultados ficam em `.replay/`, que está no `.gitignore` porque contém dados reais.
+
+Como funciona:
+- Sorteia conversas do export do WhatsApp (seed 42).
+- Injeta essas conversas num grupo sombra próprio, com consultores pseudônimos e tempo comprimido.
+- Compara o que o bot faria com o que a equipe fez.
+- Nada é enviado, e o `limpar` apaga tudo no final.
+
+Resultado: 300 de 1.232 conversas, 939 mensagens, 469 lotes.
+
+| o bot | conversas |
+|---|---|
+| encaminhou à equipe com resposta ao consultor | 168 (cancelamento 84, revistoria 46) |
+| pediu dados / tirou dúvida | 82 |
+| consultaria o SGA (boleto/situação; em sombra o 06 não roda) | 37 |
+| ignorou (agradecimento sem contexto, "só um minuto", mensagem apagada) | 7 |
+| respondeu direto | 6 |
+
+- **Bug encontrado e corrigido:** todo lote com imagem ou áudio (76 de 469) parava na primeira tentativa e só voltava pelo `recover_stuck`, cerca de 10 min depois.
+  - Causa: o fluxo 18 terminava no ramo "falso" de um IF (saída 1). O Executar workflow do 03 repassava o item nessa saída, que não estava ligada a nada.
+  - Correção:
+    - o 18 ganhou o nó final "Concluir (saída única)";
+    - no 03, as duas saídas do 18 seguem para "Carregar lote".
+  - Retestado: imagem e áudio concluem na primeira tentativa, em 22–38 s.
+- **Tempo:**
+  - Com o bug corrigido, a primeira resposta sai em p50 25 s.
+  - O p90 de 651 s do replay era todo desse bug.
+  - A equipe tem mediana de 1 min para a primeira resposta.
+- **Pontos de melhoria vistos:**
+  - Cancelamento é 1/3 das conversas e vai 100% para a equipe. O fluxo de cancelamento (checar o modelo e postar na retenção) é a maior alavanca.
+  - Pedido de "termo de filiação/adesão" (6 casos) vai para a "equipe responsável". A equipe trata como cadastro, então vale um tema próprio que encaminhe ao cadastro.
+  - Em sombra, o caminho de boleto e situação não é exercitado. Para medir esse caminho, rodar o replay com o 06 ligado em um grupo de teste ativo apontando para um destino descartável.
+
+## 12.9 Assistente de dados ("Ari")
+
+Migração `0014_assistente.sql`, fluxo 19 e ajuste no 01. Gerados por `n8n/tools/ajustes_assistente.py`.
+
+- **Quem fala com ele:**
+  - Números em `assistant_users`, com escopo `company` (só a própria empresa) ou `all` (todas as empresas ativas).
+  - No privado: uma linha em `wa_groups` com kind `direct` e roles `{assistant}`.
+  - No grupo: mensagem que começa ou termina com o nome ("Ari, quantos cancelamentos esse mês?"), vinda de alguém autorizado. Ela é marcada como tratada e não vira lote de cobrança.
+- **Nome:** `company_config.assistant_name`, padrão "Ari".
+- **Como responde:**
+  1. A IA escreve um SELECT sobre as views `assist_*` (empresas, grupos, pedidos, mensagens, respostas, revistorias).
+  2. `assistant_query()` executa como `assistente_ro`.
+  3. Se der erro, a IA corrige uma vez.
+  4. A IA redige uma resposta curta.
+  5. A resposta sai pela outbox, tipo `assistant_reply`, citando a pergunta.
+- **Segurança:**
+  - O papel `assistente_ro` é NOLOGIN e só tem SELECT nas views.
+  - As views filtram pelo escopo da pessoa.
+  - Os textos passam por `mask_pii`.
+  - A consulta é recusada quando:
+    - não é um único SELECT ou WITH;
+    - tem escrita, comentário ou `$`;
+    - usa função fora da lista, `pg_*`, `set_config` ou `current_setting`;
+    - o EXPLAIN dá custo acima de 5M.
+  - O resultado vem com no máximo 200 linhas.
+  - Testado: `tickets` direto → permission denied; `enqueue_outbox` → bloqueado; `set_config` → bloqueado; produto cartesiano → "pesada demais"; sem escopo → vazio.
+- **Teste ponta a ponta (grupo sombra):** "Ari, quantas solicitações de cancelamento tivemos esse mês na empresa Ancore?" teve como resposta "0 solicitações registradas; 71 mensagens de consultores em grupos sombra citando cancelamento". A outra mensagem do mesmo autor (pedido de boleto) seguiu o fluxo normal.
+- O número de teste (participante 1, "Automação - Sistemas Arx") foi autorizado com escopo `all`. As execuções do 19 ficam salvas no n8n para auditoria.
+
+## 12.10 Um número para várias empresas
+
+Migração `0015_numero_compartilhado.sql`. A mudança no 01 é gerada por `ajustes_assistente.py` (`ajustar_01_instancia`).
+
+- `companies.instance` deixou de ser única. Várias empresas, ou todas, podem usar o mesmo número de WhatsApp.
+- **Entrada:** o 01 chama `resolve_company_slug(instancia, grupo, alt)`:
+  - se só uma empresa usa a instância, é ela;
+  - se várias usam, vale a empresa em que o grupo (ou o número 1:1 liberado) está cadastrado;
+  - um grupo desconhecido continua sendo descartado.
+- **Envio:** nada mudou. Os fluxos leem a instância da empresa do lote ou ticket, que é a mesma instância compartilhada.
+- **Regra:** um grupo ou número 1:1 ativo não pode estar em duas empresas do mesmo número. O trigger `trg_wa_groups_unico_por_instancia` bloqueia, senão não daria para saber de quem é a mensagem.
+- **Testado** numa transação desfeita no fim, com uma segunda empresa usando a instância "Carlos":
+  - o grupo da Ancore resolveu para `ancore`;
+  - o grupo da empresa teste resolveu para `teste_compartilhada`;
+  - o ingest gravou a mensagem na empresa certa;
+  - cadastrar o mesmo grupo na Ancore foi bloqueado.
+
+  O 01 publicado rodou sem erro com a consulta nova.
+- **Assistente (Ari):** com escopo `all`, a pessoa enxerga todas as empresas, inclusive as que compartilham o número.
+
+### 12.9.1 Ari para gestores: Hinova ao vivo e código do dia
+
+- **Hinova:** pergunta sobre um associado específico, por placa, CPF ou CNPJ. Exemplo: "Ari, qual a situação da placa X?".
+  - O fluxo 19 chama o 06 pelo caminho do boleto, que só lê. Esse caminho traz situação, boletos em aberto, dias de atraso, terceirizada e novo contrato.
+  - O resumo vai sem link, Pix ou PDF.
+  - A empresa precisa estar no escopo da pessoa.
+- **Código do dia:**
+  - O fluxo 17 ganhou um gatilho agendado (minuto 5, das 6h às 20h). O código é guardado todo dia, mesmo sem ninguém pedir.
+  - A view `assist_codigos_do_dia` (migração 0016) deixa o Ari responder "qual foi o código do dia 05/12?" e conferir se o associado mandou o código certo.
+  - O histórico começa em 07/12/2026. Antes disso, o Ari responde que não tem o código.
+- **Ajustes feitos nos testes:**
+  - O filtro de SQL ignora palavras dentro de apelidos entre aspas ("código do dia" não é o comando DO). `pg_*` e `set_config` continuam barrados em qualquer lugar.
+  - O nome do contato não é mais confundido com o nome da empresa.
+  - "Todas as empresas" não filtra empresa.
+  - As respostas citam a empresa pelo nome.
+  - O limite de tokens do plano e da redação subiu.
+- **Testado num grupo sombra temporário, já removido:**
+  - código de hoje → "LT";
+  - "o associado mandou LT hoje, está certo?" → sim;
+  - código de 05/12 → não temos;
+  - placa AWT7J84 → inadimplente, 665 dias, novo contrato e cobrança terceirizada;
+  - cancelamentos em todas as empresas este mês → Ancore, 0 pedidos e 5 mensagens em grupos sombra;
+  - boletos respondidos sozinho hoje → 1.
+- **Limite conhecido:** se uma mensagem chegar exatamente enquanto o 19 está sendo republicado, ela é perdida ("Workflow is not active"). Isso só acontece em deploy.
+- **Privado (corrigido):** no 1:1, o `ingest_message` já grava `handled_at`. O passo "Marcar como do assistente" do 01 só devolvia o id quando `handled_at` era nulo, então o 19 recebia a entrada vazia e parava. Agora ele usa `coalesce(handled_at, now())` e sempre devolve o id. Testado no WhatsApp real (+55 62 9470-5600): a pergunta chegou e a resposta foi enviada 6 s depois.

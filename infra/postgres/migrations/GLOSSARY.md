@@ -49,7 +49,7 @@
 ## Values (CHECK constraints)
 | Column | Old -> New |
 |---|---|
-| wa_groups.roles (text[]) | atendimento -> `support` · cadastro -> `registration` · terceirizada -> `outsourced` · alerta -> `alert` |
+| wa_groups.roles (text[]) | atendimento -> `support` · cadastro -> `registration` · terceirizada -> `outsourced` · alerta -> `alert` · card_equipe -> `human_card` (0012) |
 | *.mode | sombra -> `shadow` · ativo -> `active` |
 | batches.state | pendente -> `pending` · processando -> `processing` · concluido -> `done` · erro -> `error` |
 | messages.author_type | membro -> `member` · atendente -> `attendant` · bot -> `bot` · bot_aparelho -> `bot_device` |
@@ -83,3 +83,11 @@
 
 ## Payload contract (unchanged, already English)
 `tenant_id, group_id, contact_id, sender_name, message_id, text, timestamp` + optional `contact_alt, from_me, type, caption, quoted_message_id, mentions, raw`.
+
+## 0013
+| Termo | Significado |
+|---|---|
+| wa_groups.roles `events` | grupo que recebe o card URGENTE de evento/guincho (sem ele, vai para `attendance`) |
+| tickets.identifier_type `cnpj` | associado pessoa jurídica |
+| messages.media_analysis | transcrição do áudio ou leitura da imagem (fluxo 18) |
+| daily_codes | código do dia, lido do site uma vez por dia (fluxo 17) |

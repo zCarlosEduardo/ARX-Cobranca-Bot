@@ -10,3 +10,6 @@ infra/data/
 .openai-creds.json
 __pycache__/
 *.pyc
+
+# replay do histórico (dados reais)
+.replay/

@@ -1,0 +1,816 @@
+{
+  "id": "q19AssistenteDad",
+  "name": "19 - Assistente de dados",
+  "active": false,
+  "pinData": {},
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "message_id",
+              "type": "number"
+            }
+          ]
+        }
+      },
+      "id": "7e6ab798-9cd2-5581-8c5f-daaeadbdaf03",
+      "name": "Entrada",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT m.id AS message_id, m.company_id, m.group_id, m.wa_message_id, btrim(coalesce(m.text, '')) AS pergunta,\n       g.group_jid AS destino, g.mode AS modo, g.kind AS tipo_chat, g.name AS grupo, coalesce(pa.display_name, '') AS quem,\n       coalesce((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = m.company_id AND cc.key = 'assistant_name'), 'Ari') AS nome,\n       assistant_scope(m.company_id, m.participant_id) AS escopo,\n       (SELECT coalesce(json_agg(json_build_object('company_id', c.id, 'empresa', c.name) ORDER BY c.id), '[]')\n          FROM companies c WHERE c.id = ANY (assistant_scope(m.company_id, m.participant_id))) AS empresas,\n       (SELECT c.name FROM companies c WHERE c.id = m.company_id) AS empresa_atual,\n       (SELECT coalesce(json_agg(h ORDER BY h.em), '[]') FROM (\n          SELECT left(q.text, 300) AS pergunta, left(o.text, 600) AS resposta, o.created_at AS em\n            FROM outbox o JOIN messages q ON q.company_id = o.company_id AND o.key = 'assist:' || q.id\n           WHERE o.company_id = m.company_id AND o.type = 'assistant_reply' AND q.participant_id = m.participant_id\n             AND q.id <> m.id AND o.created_at > now() - interval '30 minutes'\n           ORDER BY o.created_at DESC LIMIT 4) h) AS historico,\n       to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD HH24:MI') AS agora\nFROM messages m\nJOIN wa_groups g ON g.company_id = m.company_id AND g.id = m.group_id\nLEFT JOIN participants pa ON pa.company_id = m.company_id AND pa.id = m.participant_id\nWHERE m.id = $1::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$json.message_id] }}"
+        }
+      },
+      "id": "df7ef812-53d8-56c8-9d70-97583428d712",
+      "name": "Contexto da pergunta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Monta o pedido à IA: pergunta -> plano JSON com o SELECT (ou resposta direta).\nconst c = $json;\nconst escopo = Array.isArray(c.escopo) ? c.escopo.map(Number) : String(c.escopo || '').replace(/[{}]/g, '').split(',').filter(Boolean).map(Number);\nconst nome = c.nome || 'Ari';\nconst pergunta = String(c.pergunta || '').replace(new RegExp('^\\\\W*@?' + nome + '\\\\b[\\\\s,:!.-]*', 'i'), '').trim();\nconst base = { ...c, escopo, pergunta_limpa: pergunta || c.pergunta };\nif (!escopo.length) {\n  return { json: { ...base, autorizado: false,\n    texto: 'Oi! Eu sou ' + nome + ', o assistente de dados. Esse número ainda não está liberado para consultas; peça a liberação ao administrador.' } };\n}\nconst empresas = (c.empresas || []).map(e => e.company_id + ' = ' + e.empresa).join('; ');\nconst hist = (c.historico || []).map(h => 'Pergunta: ' + h.pergunta + '\\nSua resposta: ' + h.resposta).join('\\n---\\n');\nconst sys = 'Você é ' + nome + ', assistente de dados de um sistema de atendimento de cobrança (proteção veicular) que roda em grupos de WhatsApp. '\n  + 'Você responde perguntas de gestores consultando o banco. Agora: ' + c.agora + ' (horário de Brasília). '\n  + 'Empresas que esta pessoa pode ver: ' + empresas + '. A conversa é da empresa ' + c.empresa_atual + ' (company_id ' + c.company_id + '): '\n  + 'se a pessoa não disser a empresa, use essa; se pedir \"todas as empresas\", NÃO filtre company_id (as views já trazem só as empresas que ela pode ver) e agrupe por empresa quando fizer sentido; se citar outra pelo nome, use o company_id dela; se a empresa citada não estiver na lista, diga que ela não tem acesso.\\n\\n'\n  + `ESQUEMA\\nVIEWS DISPONÍVEIS (PostgreSQL; só estas; datas já em horário de Brasília, timestamp sem fuso):\nassist_empresas(company_id, empresa, slug)\nassist_grupos(group_id, company_id, empresa, grupo, tipo ['group'|'direct'], papeis text[] ['support' = grupo de solicitações dos consultores, 'outsourced' = terceirizada, 'registration' = cadastro, 'attendance' = atendimento, 'alert', 'events'], modo ['active' = bot respondendo | 'shadow' = só observando], ativo)\nassist_pedidos(pedido_id, codigo, company_id, empresa, group_id, grupo, consultor, tipo_pedido ['boleto','situacao','pagamento_nao_baixado','vencimento','novo_contrato','reembolso','cancelamento','alteracao_cadastro','outro'], situacao ['novo','aguardando_dados','consultando','aguardando_sga','aguardando_revistoria','com_a_equipe','respondido','concluido','expirado','cancelado','erro'], resultado [ex.: 'answered' = respondido pelo bot, 'forwarded_outsourced' = enviado à cobrança terceirizada, 'forwarded_registration' = enviado ao cadastro, 'no_reply_timeout', 'inspection_timeout'], motivo_equipe [por que foi para a equipe; ex.: 'tema_cancelamento', 'tema_vencimento', 'tema_evento'], faltando, destino ['cobranca'|'cadastro'], tipo_identificador ['cpf'|'plate'|'cnpj'], final_identificador, criado_em, fechado_em, minutos_ate_fechar)\nassist_mensagens(mensagem_id, company_id, empresa, group_id, grupo, autor, tipo_autor ['consultor'|'equipe'|'robo'], tipo_mensagem ['text','image','video','audio','document',...], texto [CPF e telefone mascarados], criado_em)\nassist_respostas(resposta_id, company_id, empresa, group_id, grupo, pedido_id, tipo ['resposta_ao_consultor','aviso_de_recebimento','aviso_terceirizada','card_equipe','aviso_cadastro','resposta_cadastro','alerta_tecnico'], situacao ['simulada' (modo sombra, não enviada),'enviada','falhou','descartada','na_fila'], com_anexo [true = boleto/PDF], texto, criado_em, enviado_em)\nassist_revistorias(revistoria_id, company_id, empresa, pedido_id, tipo_midia, situacao, revisada, criado_em)\nassist_codigos_do_dia(dia date, codigo, lido_em) [o código do dia é o mesmo para todas as empresas; só existe dos dias em que o bot leu o site: dia sem linha = não temos o código desse dia]\\n\\n`\n  + 'REGRAS DO SQL: um único SELECT (pode usar WITH), sem ponto e vírgula, sem comentários, só as views acima. Prefira agregar (count, sum, avg, group by) a listar linhas; '\n  + 'para listas use LIMIT 20. \"Esse mês\" = criado_em >= date_trunc(\\'month\\', now() AT TIME ZONE \\'America/Sao_Paulo\\'); \"hoje\" = criado_em >= date_trunc(\\'day\\', now() AT TIME ZONE \\'America/Sao_Paulo\\'). '\n  + 'Sempre filtre company_id quando a pergunta for sobre uma empresa. Solicitações de um tema (ex.: cancelamento) = pedidos com tipo_pedido do tema OU motivo_equipe com o tema '\n  + '(ex.: tipo_pedido = \\'cancelamento\\' OR motivo_equipe ILIKE \\'%cancel%\\'). Grupos em modo sombra não criam pedidos: se a pergunta for sobre volume de solicitações e '\n  + 'fizer sentido, some também as mensagens de consultores (assist_mensagens, tipo_autor = \\'consultor\\') cujo texto cita o tema, e deixe claro na coluna o que foi contado. '\n  + 'Dê nomes claros às colunas (em português).\\n\\n'\n  + 'CÓDIGO DO DIA: use assist_codigos_do_dia (ex.: WHERE dia = DATE \\'2026-12-05\\'; hoje = (now() AT TIME ZONE \\'America/Sao_Paulo\\')::date). '\n  + 'Para conferir se um associado mandou o código certo, traga o código do dia citado e compare na resposta.\\n\\n'\n  + 'HINOVA (sistema de gestão, dados ao vivo): para perguntas sobre UM associado específico (situação, se está ativo ou inadimplente, '\n  + 'boletos em aberto, vencimento, valor, dias de atraso) use tipo = hinova, com o identificador que a pessoa escreveu. '\n  + 'Para o histórico de atendimentos do bot sobre esse associado use consulta (assist_pedidos guarda só o final do identificador: final_identificador). '\n  + 'Sem placa, CPF ou CNPJ não dá para consultar a Hinova: use conversa e peça o identificador.\\n\\n'\n  + 'RESPONDA SÓ JSON: {\"tipo\": \"consulta\" | \"hinova\" | \"conversa\", \"sql\": \"SELECT ...\" ou null, \"resposta\": texto ou null, '\n  + '\"identificador\": placa/CPF/CNPJ ou null, \"tipo_identificador\": \"placa\" | \"cpf\" | \"cnpj\" | null, \"objetivo\": \"situacao\" | \"boleto\" | null, \"company_id\": número ou null}. '\n  + 'tipo = conversa para cumprimento, agradecimento, pergunta sobre você ou algo que não precise do banco (resposta curta e simpática, em português). '\n  + 'Se a pergunta for ambígua (ex.: não dá para saber o período ou o que contar), use conversa e faça UMA pergunta objetiva para esclarecer. '\n  + 'Nunca invente números.';\nconst msgs = [{ role: 'system', content: sys }];\nif (hist) msgs.push({ role: 'system', content: 'CONVERSA RECENTE COM ESTA PESSOA (use para entender perguntas curtas como \"e no mês passado?\"):\\n' + hist });\nif (c.quem) msgs.push({ role: 'system', content: 'Quem pergunta: \"' + c.quem + '\" (é o nome do contato no WhatsApp, NÃO é nome de empresa).' });\nmsgs.push({ role: 'user', content: base.pergunta_limpa });\nconst req = { model: $env.ASSISTANT_MODEL || 'gpt-6-luna', response_format: { type: 'json_object' }, max_completion_tokens: 2500, messages: msgs };\nreturn { json: { ...base, autorizado: true, req } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "c63d4ca5-97ab-5398-8ac4-a18b4a28d8a8",
+      "name": "Preparar pergunta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "1183f015-6498-5afd-8b14-e745a9a4d27e",
+              "leftValue": "={{ $json.autorizado === true }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2f25ccd5-890e-5530-83a2-10870fea71bc",
+      "name": "Autorizado?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.req) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "da941046-32d3-5e40-b1dd-727ea6074fcf",
+      "name": "Planejar consulta (IA)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        880,
+        -100
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Lê o plano da IA. Sem SQL válido vira resposta direta.\nconst c = $('Preparar pergunta').item.json;\nlet j = null;\ntry { j = JSON.parse($json.choices?.[0]?.message?.content || ''); } catch (e) { j = null; }\nif (!j || typeof j !== 'object') return { json: { ...c, consultar: false, texto: 'Desculpe, não consegui entender agora. Pode perguntar de outro jeito?' } };\nconst sql = String(j.sql || '').trim().replace(/;\\s*$/, '');\nif (j.tipo === 'consulta' && /^(select|with)\\b/i.test(sql)) return { json: { ...c, rota: 'sql', consultar: true, sql, tentativa: 1 } };\nif (j.tipo === 'hinova') {\n  const bruto = String(j.identificador || '');\n  const dig = bruto.replace(/\\D/g, '');\n  const placa = bruto.toUpperCase().replace(/[^A-Z0-9]/g, '');\n  let tipo = String(j.tipo_identificador || '').toLowerCase(), valor = null;\n  if (/^[A-Z]{3}\\d[A-Z0-9]\\d{2}$/.test(placa)) { tipo = 'plate'; valor = placa; }\n  else if (dig.length === 14) { tipo = 'cnpj'; valor = dig; }\n  else if (dig.length >= 9 && dig.length <= 11) { tipo = 'cpf'; valor = dig.padStart(11, '0'); }\n  const emp = Number(j.company_id) || Number(c.company_id);\n  if (!valor) return { json: { ...c, rota: 'texto', texto: 'Para consultar na Hinova preciso da placa, do CPF ou do CNPJ do associado.' } };\n  if (!c.escopo.includes(emp)) return { json: { ...c, rota: 'texto', texto: 'Você não tem acesso aos dados dessa empresa.' } };\n  return { json: { ...c, rota: 'hinova', hinova: { intent: 'payment_slip',   // o caminho do boleto traz situação + boletos + atraso (só leitura)\n    lookup_type: tipo, lookup_value: valor, company_id: emp },\n    sql: 'consulta à Hinova (' + (j.objetivo === 'boleto' ? 'boletos' : 'situação') + ')' } };\n}\nreturn { json: { ...c, rota: 'texto', consultar: false, texto: String(j.resposta || 'Pode me dizer o que você quer saber?').slice(0, 1500) } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "480de068-5029-5052-a50b-ce0fe7a23dc0",
+      "name": "Ler plano",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1100,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.rota }}",
+                    "rightValue": "sql",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "c647fc66-bc65-52a2-b934-f20f61307187"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "sql"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict",
+                  "version": 2
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.rota }}",
+                    "rightValue": "hinova",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    },
+                    "id": "47bf4f31-cb86-5a75-bb8b-62dcede2160c"
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "hinova"
+            }
+          ]
+        },
+        "options": {
+          "fallbackOutput": "extra",
+          "renameFallbackOutput": "texto"
+        }
+      },
+      "id": "3f6d47bc-beb9-5fbe-94b1-1701a51b6f78",
+      "name": "Qual caminho?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1320,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "workflowId": {
+          "__rl": true,
+          "value": "b0HaeHT6xNTyOSWl",
+          "mode": "list",
+          "cachedResultUrl": "/workflow/b0HaeHT6xNTyOSWl",
+          "cachedResultName": "06 - Consultar associado (SGA)"
+        },
+        "workflowInputs": {
+          "mappingMode": "defineBelow",
+          "value": {
+            "intent": "={{ $json.hinova.intent }}",
+            "lookup_type": "={{ $json.hinova.lookup_type }}",
+            "lookup_value": "={{ $json.hinova.lookup_value }}",
+            "company_id": "={{ $json.hinova.company_id }}",
+            "informed_name": "",
+            "requester": "=assistente",
+            "origin_group": "=assistente",
+            "goal": ""
+          },
+          "matchingColumns": [
+            "intent",
+            "lookup_type",
+            "lookup_value",
+            "company_id",
+            "informed_name",
+            "requester",
+            "origin_group",
+            "goal"
+          ],
+          "schema": [
+            {
+              "id": "intent",
+              "displayName": "intent",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lookup_type",
+              "displayName": "lookup_type",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "lookup_value",
+              "displayName": "lookup_value",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "company_id",
+              "displayName": "company_id",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "number",
+              "removed": false
+            },
+            {
+              "id": "informed_name",
+              "displayName": "informed_name",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "requester",
+              "displayName": "requester",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "origin_group",
+              "displayName": "origin_group",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            },
+            {
+              "id": "goal",
+              "displayName": "goal",
+              "required": false,
+              "defaultMatch": false,
+              "display": true,
+              "canBeUsedToMatch": true,
+              "type": "string",
+              "removed": false
+            }
+          ],
+          "attemptToConvertTypes": true,
+          "convertFieldsToString": false
+        },
+        "options": {
+          "waitForSubWorkflow": true
+        },
+        "mode": "each"
+      },
+      "id": "75f12e8d-b044-55fb-a7d4-d2dc452e0dee",
+      "name": "Consultar Hinova (fluxo 06)",
+      "type": "n8n-nodes-base.executeWorkflow",
+      "typeVersion": 1.2,
+      "position": [
+        1540,
+        200
+      ],
+      "alwaysOutputData": true,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Resume o retorno do fluxo 06 (somente leitura na Hinova) para a redação. Sem link, Pix nem PDF.\nconst c = $('Ler plano').item.json;\nconst o = $json || {};\nconst SIG = { informar_situacao: 'situação consultada', enviar_boleto: 'tem boleto em aberto', informar_sem_boleto: 'sem boleto em aberto',\n  encaminhar_terceirizada: 'atraso grande: caso da cobrança terceirizada', solicitar_revistoria: 'precisa de revistoria para reativar',\n  pedir_dados: 'não encontrado na Hinova com esse identificador', pedir_confirmacao: 'nome não confere com o cadastro',\n  aguardar_sga: 'Hinova indisponível agora', humano: 'precisa de análise da equipe' };\nif (!o.status) return { json: { ...c, ok: false, r: { ok: false, erro: 'a Hinova não respondeu agora' } } };\nconst b = o.boleto || null;\nconst MOT = { novo_contrato: 'atraso acima do limite: precisa de NOVO CONTRATO (cobrança terceirizada)', sem_boleto: 'sem boleto disponível',\n  divergencia_nome: 'nome informado não confere', sem_historico_boletos: 'inadimplente sem histórico de boletos' };\nconst linha = { resultado: (o.motivo && MOT[o.motivo]) || (o.detalhe && MOT[o.detalhe]) || SIG[o.acao] || o.acao, status: o.status, motivo: o.motivo || null, detalhe: o.detalhe || null,\n  associado: o.associado || null, dias_atraso: o.dias_atraso ?? (b ? b.dias_atraso : null), outros_boletos_em_aberto: o.outros_abertos ?? null,\n  boleto: b ? { vencimento: b.vencimento, valor: b.valor, tipo: b.tipo, dias_atraso: b.dias_atraso } : null,\n  identificador: c.hinova.lookup_type === 'plate' ? 'placa ' + c.hinova.lookup_value : (c.hinova.lookup_type + ' final ' + String(c.hinova.lookup_value).slice(-2)) };\nreturn { json: { ...c, ok: true, r: { ok: true, linhas: 1, rows: [linha] } } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "94a35b9d-756b-540d-8725-62cf1f0083e8",
+      "name": "Resultado da Hinova",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT assistant_query($1::text, $2::bigint[]) AS r;",
+        "options": {
+          "queryReplacement": "={{ [$json.sql, '{' + $json.escopo.join(',') + '}'] }}"
+        }
+      },
+      "id": "a6d6b493-1f33-5ebb-94f0-0ad82208a65b",
+      "name": "Consultar banco (somente leitura)",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1540,
+        -200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Deu certo? Se não, prepara UMA correção do SQL com o erro do banco.\nconst c = $('Ler plano').item.json;\nconst r = $json.r || { ok: false, erro: 'sem resposta do banco' };\nif (r.ok) return { json: { ...c, ok: true, r } };\nconst req = JSON.parse(JSON.stringify(c.req));\nreq.messages.push({ role: 'assistant', content: JSON.stringify({ tipo: 'consulta', sql: c.sql, resposta: null }) });\nreq.messages.push({ role: 'user', content: 'O banco recusou esse SQL: \"' + r.erro + '\". Corrija seguindo as regras e responda o mesmo JSON.' });\nreturn { json: { ...c, ok: false, r, req } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "5da6b589-6b24-55ed-aa36-a49d1c91ec2e",
+      "name": "Conferir resultado",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1760,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "ef97dea4-12a9-5197-96b3-73592847f4d2",
+              "leftValue": "={{ $json.ok === true }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "33b4504d-93c7-5c83-85f7-9b764aa0e916",
+      "name": "Deu certo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        1980,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.req) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "9f1be922-9668-5f97-8e5b-de83651cae84",
+      "name": "Corrigir consulta (IA)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        2200,
+        -100
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "const c = $('Conferir resultado').item.json;\nlet j = null;\ntry { j = JSON.parse($json.choices?.[0]?.message?.content || ''); } catch (e) { j = null; }\nconst sql = String(j?.sql || '').trim().replace(/;\\s*$/, '');\nreturn { json: { ...c, sql: sql || c.sql, tentativa: 2 } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "35f7096b-ed30-557c-bbe6-587506f71ab0",
+      "name": "Ler correção",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2420,
+        -100
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT assistant_query($1::text, $2::bigint[]) AS r;",
+        "options": {
+          "queryReplacement": "={{ [$json.sql, '{' + $json.escopo.join(',') + '}'] }}"
+        }
+      },
+      "id": "a3b572dd-a806-5087-a455-8da61d96e102",
+      "name": "Consultar de novo",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        2640,
+        -100
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Monta a redação: pergunta + resultado (ou erro) -> resposta curta de WhatsApp.\nlet c;\ntry { c = $('Ler correção').item.json; } catch (e) { c = null; }\nif (!c || $json.ok === true) c = $json;\nconst r = $json.r || c.r || { ok: false, erro: 'sem resultado' };\nconst linhas = r.ok ? (r.rows || []) : [];\nconst dados = r.ok ? JSON.stringify(linhas.slice(0, 60)) + (linhas.length > 60 ? ' ... (' + linhas.length + ' linhas no total)' : '') : null;\nconst sys = 'Você é ' + (c.nome || 'Ari') + ', assistente de dados. Responda em português do Brasil, no estilo WhatsApp: curto, direto e cordial, '\n  + 'com os números em destaque (*negrito* do WhatsApp) e o período/empresa considerados. Use só os dados fornecidos, sem inventar. '\n  + 'Se o resultado vier vazio, diga que não encontrou registros nesse critério. Para listas, mostre no máximo 10 itens. '\n  + 'Nunca escreva CPF, telefone ou SQL. Se houve erro, peça desculpas e sugira reformular a pergunta. Sem saudação longa. '\n  + 'Fale das empresas sempre pelo nome, nunca pelo número (company_id). Empresas que esta pessoa vê: '\n  + (c.empresas || []).map(e => e.company_id + ' = ' + e.empresa).join('; ') + '. Se ela pediu todas as empresas, o resultado já cobre todas as da lista.';\nconst user = 'Pergunta: ' + c.pergunta_limpa + '\\nConsulta feita: ' + (c.sql || '-') + '\\n'\n  + (r.ok ? 'Resultado (' + (r.linhas ?? linhas.length) + ' linhas): ' + dados : 'Erro ao consultar: ' + r.erro);\nconst req = { model: $env.ASSISTANT_MODEL || 'gpt-6-luna', max_completion_tokens: 1500,\n  messages: [{ role: 'system', content: sys }, { role: 'user', content: user }] };\nreturn { json: { ...c, r, req } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "b45d63a9-ebe4-51ea-9053-ea64a231b96f",
+      "name": "Preparar redação",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        2860,
+        -200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/chat/completions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.req) }}",
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "2ae298c9-88ec-5998-b68d-a177847c881d",
+      "name": "Redigir resposta (IA)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        3080,
+        -200
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Texto final: resposta direta (conversa/negado) ou o que a IA redigiu.\nlet c = $json;\nlet texto = c.texto;\nif (!texto) {\n  c = $('Preparar redação').item.json;\n  texto = String($json.choices?.[0]?.message?.content || '').trim();\n  if (!texto) texto = c.r?.ok ? 'Encontrei o resultado, mas não consegui redigir a resposta agora. Pode perguntar de novo?' : 'Desculpe, não consegui consultar isso agora. Pode reformular a pergunta?';\n}\ntexto = texto.replace(/\\b\\d{3}\\.?\\d{3}\\.?\\d{3}-?\\d{2}\\b/g, '[CPF]').slice(0, 3500);\nreturn { json: { message_id: c.message_id, company_id: c.company_id, group_id: c.group_id, destino: c.destino, modo: c.modo,\n  quote: c.tipo_chat === 'group' ? c.wa_message_id : '', texto } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "b9446549-b70d-5f48-84b9-475f18b92c14",
+      "name": "Extrair resposta",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        3300,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT enqueue_outbox(\n  p_company := $1::bigint, p_destination_jid := $2::text, p_type := 'assistant_reply', p_text := $3::text,\n  p_key := 'assist:' || $4::text, p_mode := $5::text, p_group := $6::bigint, p_ticket := NULL, p_batch := NULL,\n  p_quote := NULLIF($7::text, '')) AS outbox_id;",
+        "options": {
+          "queryReplacement": "={{ [$json.company_id, $json.destino, $json.texto, $json.message_id, $json.modo, $json.group_id, $json.quote] }}"
+        }
+      },
+      "id": "5a143182-2848-5e85-aebb-051758918902",
+      "name": "Enfileirar resposta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        3520,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Contexto da pergunta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Contexto da pergunta": {
+      "main": [
+        [
+          {
+            "node": "Preparar pergunta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar pergunta": {
+      "main": [
+        [
+          {
+            "node": "Autorizado?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Autorizado?": {
+      "main": [
+        [
+          {
+            "node": "Planejar consulta (IA)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extrair resposta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Planejar consulta (IA)": {
+      "main": [
+        [
+          {
+            "node": "Ler plano",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler plano": {
+      "main": [
+        [
+          {
+            "node": "Qual caminho?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Qual caminho?": {
+      "main": [
+        [
+          {
+            "node": "Consultar banco (somente leitura)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Consultar Hinova (fluxo 06)",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Extrair resposta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Hinova (fluxo 06)": {
+      "main": [
+        [
+          {
+            "node": "Resultado da Hinova",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Resultado da Hinova": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar banco (somente leitura)": {
+      "main": [
+        [
+          {
+            "node": "Conferir resultado",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Conferir resultado": {
+      "main": [
+        [
+          {
+            "node": "Deu certo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Deu certo?": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Corrigir consulta (IA)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Corrigir consulta (IA)": {
+      "main": [
+        [
+          {
+            "node": "Ler correção",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ler correção": {
+      "main": [
+        [
+          {
+            "node": "Consultar de novo",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar de novo": {
+      "main": [
+        [
+          {
+            "node": "Preparar redação",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar redação": {
+      "main": [
+        [
+          {
+            "node": "Redigir resposta (IA)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Redigir resposta (IA)": {
+      "main": [
+        [
+          {
+            "node": "Extrair resposta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Extrair resposta": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar resposta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "all",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  }
+}
