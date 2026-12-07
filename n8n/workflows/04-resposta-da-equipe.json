@@ -41,6 +41,134 @@
           "name": "Postgres account"
         }
       }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT e.id AS event_id, e.company_id, e.ticket_id, m.id AS message_id, m.wa_message_id, m.type,\n       COALESCE(m.text, m.caption, '') AS texto,\n       CASE WHEN 'outsourced' = ANY (rg.roles) THEN 'cobrança terceirizada' WHEN 'registration' = ANY (rg.roles) THEN 'Cadastro'\n            WHEN 'events' = ANY (rg.roles) THEN 'Eventos' ELSE 'Atendimento' END AS setor,\n       og.id AS origem_group_id, og.group_jid AS origem_jid, og.mode AS origem_mode,\n       op.wa_message_id AS quote_wa_id, c.instance AS instancia,\n       COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = e.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url\nFROM ticket_events e\nJOIN messages m ON m.company_id = e.company_id AND m.id = e.message_id\nJOIN wa_groups rg ON rg.company_id = m.company_id AND rg.id = m.group_id\nJOIN tickets t ON t.company_id = e.company_id AND t.id = e.ticket_id\nJOIN wa_groups og ON og.company_id = t.company_id AND og.id = t.group_id AND og.active AND og.kind = 'group'\nJOIN companies c ON c.id = e.company_id AND c.active\nLEFT JOIN LATERAL (\n  SELECT mm.wa_message_id FROM ticket_messages tm JOIN messages mm ON mm.company_id = tm.company_id AND mm.id = tm.message_id\n  WHERE tm.company_id = t.company_id AND tm.ticket_id = t.id AND mm.group_id = t.group_id AND mm.participant_id = t.participant_id\n  ORDER BY mm.message_timestamp, mm.id LIMIT 1) op ON true\nWHERE e.type = 'attendant_reply' AND e.created_at > now() - interval '1 day'\n  AND m.group_id <> t.group_id\n  AND (m.type IN ('document', 'image')\n       OR (m.type = 'text' AND length(btrim(COALESCE(m.text, ''))) >= 3 AND btrim(COALESCE(m.text, '')) !~* '^\\W*(ok|okay|okk+|certo|blz|beleza|vou ver|vou verificar|verificando|vou checar|um momento|s[oó] um momento|j[aá] vejo|j[aá] verifico|deixa comigo|pode deixar|anotado|recebido|ciente|obrigad[oa]|valeu|show|perfeito|\\U0001f44d)\\W*$'))\n  AND COALESCE(m.text, m.caption, '') !~* '^\\s*#?interno'\n  AND NOT EXISTS (SELECT 1 FROM outbox o WHERE o.company_id = e.company_id AND o.key = 'relay:' || m.id)\nORDER BY e.id LIMIT 20;",
+        "options": {}
+      },
+      "id": "fef60b29-ccbe-572e-adac-fe6846a8adc5",
+      "name": "Respostas a repassar",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        528,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      },
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "5dbb31d7-2fb4-5d02-a94f-0e070bf6e122",
+              "leftValue": "={{ $json.type !== 'text' }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "3d01a15a-e7a4-5db0-9684-935a9b469bb7",
+      "name": "Tem arquivo?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        768,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.evo_url }}/chat/getBase64FromMediaMessage/{{ $json.instancia }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: { key: { id: $json.wa_message_id } }, convertToMp4: false }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "62b26529-50aa-5cb0-8af4-3ad34264d3cc",
+      "name": "Baixar arquivo da equipe",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1008,
+        -100
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mrUahWM22GqqzF3F",
+          "name": "Evolution apikey"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Repasse para o grupo de origem: texto da equipe e, se houver, o arquivo (PDF/imagem) baixado da Evolution.\nconst r = $('Respostas a repassar').item.json;\nconst b = $json.body || null;\nlet media = null, nota = '';\nif (r.type !== 'text') {\n  const b64 = b && (b.base64 || b.data?.base64);\n  if (b64) {\n    const mime = (b.mimetype || b.data?.mimetype || (r.type === 'image' ? 'image/jpeg' : 'application/pdf')).split(';')[0];\n    media = { url: b64, mimetype: mime, mediatype: r.type === 'image' ? 'image' : 'document',\n              filename: b.fileName || b.data?.fileName || (r.type === 'image' ? 'imagem.jpg' : 'documento.pdf') };\n  } else {\n    nota = '\\n(A equipe enviou um arquivo, mas não consegui repassar. Peça a ela aqui no grupo.)';\n  }\n}\nconst texto = 'Retorno do setor de ' + r.setor + ':' + (r.texto ? '\\n' + r.texto : '') + nota;\nreturn { json: { ...r, texto, media } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "b13d50f5-6686-5a0f-806c-8bddcecd3823",
+      "name": "Montar repasse",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        1248,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "WITH p AS (SELECT $1::jsonb AS d),\no AS (SELECT enqueue_outbox((d->>'company_id')::bigint, d->>'origem_jid', 'reply', d->>'texto', 'relay:' || (d->>'message_id'),\n                            d->>'origem_mode', (d->>'origem_group_id')::bigint, (d->>'ticket_id')::bigint, NULL,\n                            NULLIF(d->>'quote_wa_id', ''), now(), CASE WHEN jsonb_typeof(d->'media') = 'object' THEN d->'media' END) AS id FROM p),\nt AS (UPDATE tickets t SET state = 'finished', closed_at = now(), updated_at = now()\n      FROM p WHERE t.company_id = (p.d->>'company_id')::bigint AND t.id = (p.d->>'ticket_id')::bigint\n        AND t.state IN ('new', 'awaiting_data', 'awaiting_human', 'replied')\n      RETURNING t.id, t.company_id),\nev AS (INSERT INTO ticket_events (company_id, ticket_id, type, author, message_id, link_type, state_to, detail)\n       SELECT (p.d->>'company_id')::bigint, (p.d->>'ticket_id')::bigint, 'forwarded', 'bot', (p.d->>'message_id')::bigint, 'rule',\n              CASE WHEN EXISTS (SELECT 1 FROM t) THEN 'finished' END,\n              jsonb_build_object('relay_outbox_id', (SELECT id FROM o), 'setor', p.d->>'setor', 'arquivo', jsonb_typeof(p.d->'media') = 'object')\n       FROM p RETURNING id)\nSELECT (SELECT id FROM o) AS outbox_id, (SELECT count(*) FROM t)::int AS fechados, (SELECT id FROM ev) AS event_id;",
+        "options": {
+          "queryReplacement": "={{ [JSON.stringify($json)] }}"
+        }
+      },
+      "id": "7edee587-bd29-5c39-bfda-3104c97302d4",
+      "name": "Enfileirar repasse ao consultor",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        1488,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
     }
   ],
   "pinData": {},
@@ -50,6 +178,68 @@
         [
           {
             "node": "Ligar respostas da equipe ao ticket",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Ligar respostas da equipe ao ticket": {
+      "main": [
+        [
+          {
+            "node": "Respostas a repassar",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Respostas a repassar": {
+      "main": [
+        [
+          {
+            "node": "Tem arquivo?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Tem arquivo?": {
+      "main": [
+        [
+          {
+            "node": "Baixar arquivo da equipe",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Montar repasse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baixar arquivo da equipe": {
+      "main": [
+        [
+          {
+            "node": "Montar repasse",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Montar repasse": {
+      "main": [
+        [
+          {
+            "node": "Enfileirar repasse ao consultor",
             "type": "main",
             "index": 0
           }

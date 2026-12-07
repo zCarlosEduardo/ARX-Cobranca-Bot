@@ -471,3 +471,30 @@ Migração `0015_numero_compartilhado.sql`. A mudança no 01 é gerada por `ajus
 - Backup gerado: `cobranca` 196 KB, `n8n` 45,7 MB, `evolution` 3 MB, registrado em `ops_status`.
 - Ciclo abrir → lembrar → normalizar testado em transação desfeita. A falha de backup simulada enfileirou 1 alerta no grupo de alertas; nada foi enviado.
 - O fluxo 20 em produção lê "Carlos" = `open` e roda sem erro.
+
+## 12.12 Repasse automático equipe → consultor e termo de filiação
+
+**Repasse** (`n8n/tools/ajustes_repasse.py`, fluxo 04):
+- O 04 já ligava ao pedido a resposta da equipe que cita o card ou a mensagem do consultor.
+- Agora, se essa resposta foi dada em **outro grupo** (Atendimento, Cadastro, terceirizada, Eventos), o bot a entrega no grupo de origem, citando a mensagem do consultor: "Retorno do setor de Cadastro: …".
+- PDF e imagem vão como arquivo, baixados da Evolution. Se o download falhar, vai só o texto, com um aviso.
+- O pedido passa a `finished` e fica um `ticket_event` `forwarded`.
+- **Não repassa:**
+  - confirmações curtas ("ok", "vou ver", "verificando", "pode deixar"…);
+  - mensagens que começam com `#interno`;
+  - vídeo, áudio e figurinha;
+  - respostas dadas no próprio grupo do consultor, que ele já vê.
+- Idempotente: chave `relay:<message_id>` no outbox.
+- O 05 passou a mandar imagem como imagem (antes tudo ia como documento).
+
+**Termo de filiação** (03): novo tema `termo_filiacao`.
+- O card vai para o grupo com papel `registration` (Cadastro), pedindo "respondam ESTA mensagem com o PDF".
+- O consultor recebe "Pedido do termo de filiação encaminhado ao Cadastro. Assim que enviarem, eu te repasso aqui."
+- Quando o Cadastro responde citando o card, o repasse entrega o PDF no grupo de origem.
+
+**Testes (07/12):**
+- Em transação desfeita, com a empresa fictícia 8 em sombra, três respostas do Cadastro: uma real, um "ok" e um `#interno`.
+- Só a real foi repassada: outbox `simulated`, citando a mensagem original, e o pedido foi fechado.
+- Uma segunda rodada não repetiu.
+- O 04 e o 05 publicados rodam sem erro.
+- O caminho com PDF real não foi testado no WhatsApp, porque não houve resposta real com arquivo.
