@@ -2,7 +2,7 @@
 
 Uso (na raiz do repositório, Git Bash):
   python -I n8n/tools/replay_historico.py preparar  CHAT_TXT [--n 300] [--seed 42]
-  python -I n8n/tools/replay_historico.py rodar     [--intervalo 6]
+  python -I n8n/tools/replay_historico.py rodar     [--intervalo 6] [--sga]
   python -I n8n/tools/replay_historico.py relatorio
   python -I n8n/tools/replay_historico.py limpar
 
@@ -13,6 +13,9 @@ Uso (na raiz do repositório, Git Bash):
   75 s entre rajadas (tempo para o bot responder) e uma thread nova a cada --intervalo segundos.
   Cada thread usa um consultor pseudônimo próprio. Placas e CPFs ficam como estão (a consulta ao
   SGA é só leitura). Tudo que o bot faria sai como 'simulated' na outbox.
+  --sga: o grupo vira "sandbox" (migração 0021): roda o caminho ATIVO completo, com consulta real ao SGA,
+  pedidos, cards, terceirizada e cadastro, mas a trava no banco grava como 'simulated' todo envio ligado
+  ao grupo, inclusive os cards e avisos que iriam para outros grupos.
 - relatorio: lê lotes, tickets e outbox do grupo de replay, classifica cada thread e grava
   .replay/relatorio.md e .replay/casos.csv (com dados reais: a pasta está no .gitignore).
 - limpar: apaga tudo que o replay gerou (mensagens, lotes, tickets, outbox, participantes, grupo).
@@ -32,6 +35,7 @@ RAIZ = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)
 SAIDA = os.path.join(RAIZ, '.replay')
 GRUPO_JID = '120363999999990001@g.us'
 GRUPO_NOME = 'Replay histórico (sombra)'
+GRUPO_NOME_SGA = 'Replay histórico (sandbox, SGA real)'
 TENANT = 'ancore'
 EQUIPE = re.compile(r'cobran[çc]a|cancelamento|reten[çc][ãa]o|gest[ãa]o|diretor|^- \*', re.I)
 LINHA = re.compile(r'^\[(\d{1,2})/(\d{1,2})/(\d{2}), (\d{1,2}):(\d{2}):(\d{2})\s*([AP]M)\] ([^:]+): ?(.*)$')
@@ -202,13 +206,21 @@ def _opt(args, nome, padrao):
     return args[args.index(nome) + 1] if nome in args else padrao
 
 
-def garantir_grupo():
+def garantir_grupo(sga=False):
+    if sga:   # sem a trava no outbox (0021) o caminho ativo enviaria de verdade: não roda
+        trava = sql("SELECT count(*) FROM pg_trigger WHERE tgname = 'trg_outbox_sandbox' AND NOT tgisinternal;").strip()
+        if trava.splitlines()[-1] != '1':
+            raise SystemExit('trava trg_outbox_sandbox (migração 0021) não encontrada: não dá para rodar com --sga')
+    modo, sandbox, nome = ('active', 'true', GRUPO_NOME_SGA) if sga else ('shadow', 'false', GRUPO_NOME)
     gid = sql(f"""
-INSERT INTO wa_groups (company_id, group_jid, name, roles, mode, active)
-SELECT c.id, {lit(GRUPO_JID)}, {lit(GRUPO_NOME)}, ARRAY['support'], 'shadow', true FROM companies c WHERE c.slug = {lit(TENANT)}
+BEGIN;
+INSERT INTO wa_groups (company_id, group_jid, name, roles, mode, active, sandbox)
+SELECT c.id, {lit(GRUPO_JID)}, {lit(nome)}, ARRAY['support'], 'shadow', false, {sandbox} FROM companies c WHERE c.slug = {lit(TENANT)}
 ON CONFLICT DO NOTHING;
-UPDATE wa_groups SET mode = 'shadow', active = true WHERE group_jid = {lit(GRUPO_JID)};
-SELECT id FROM wa_groups WHERE group_jid = {lit(GRUPO_JID)};""").strip()
+UPDATE wa_groups SET sandbox = {sandbox}, name = {lit(nome)} WHERE group_jid = {lit(GRUPO_JID)};
+UPDATE wa_groups SET mode = '{modo}', active = true WHERE group_jid = {lit(GRUPO_JID)};
+COMMIT;
+SELECT id FROM wa_groups WHERE group_jid = {lit(GRUPO_JID)} AND sandbox = {sandbox} AND mode = '{modo}';""").strip()
     return int(gid.splitlines()[-1])
 
 
@@ -216,8 +228,9 @@ def rodar(args):
     with open(os.path.join(SAIDA, 'amostra.json'), encoding='utf-8') as f:
         amostra = json.load(f)
     intervalo = float(_opt(args, '--intervalo', 6))
+    sga = '--sga' in args
     run = datetime.now().strftime('%m%d%H%M')
-    gid = garantir_grupo()
+    gid = garantir_grupo(sga)
     agenda = []
     for k, th in enumerate(amostra['threads']):
         t = k * intervalo
@@ -237,7 +250,7 @@ def rodar(args):
                 t += 2
     agenda.sort(key=lambda x: x[0])
     with open(os.path.join(SAIDA, 'execucao.json'), 'w', encoding='utf-8') as f:
-        json.dump({'run': run, 'group_id': gid, 'inicio': datetime.now().isoformat(), 'mensagens': len(agenda)}, f)
+        json.dump({'run': run, 'group_id': gid, 'sga': sga, 'inicio': datetime.now().isoformat(), 'mensagens': len(agenda)}, f)
     print(f'grupo {gid}; {len(agenda)} mensagens em ~{agenda[-1][0] / 60:.0f} min (run {run})', flush=True)
     proc = subprocess.Popen(PSQL, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL,
                             stderr=open(os.path.join(SAIDA, 'psql.err'), 'wb'), env=ENV)
@@ -362,7 +375,8 @@ SELECT coalesce(json_agg(x), '[]') FROM (
     tempos = sorted(l['primeira_resposta_s'] for l in linhas if l['primeira_resposta_s'] is not None)
     pct = lambda p: tempos[min(len(tempos) - 1, int(len(tempos) * p))] if tempos else None
     md = [f"# Replay do histórico ({exe['run']})", '',
-          f"{len(linhas)} conversas reais sorteadas (seed {amostra['seed']}) de {amostra['total_threads']}, injetadas no grupo sombra. Nada foi enviado.", '',
+          f"{len(linhas)} conversas reais sorteadas (seed {amostra['seed']}) de {amostra['total_threads']}, injetadas no grupo "
+          + ("sandbox: caminho ativo completo com consulta real ao SGA, toda saída simulada." if exe.get('sga') else "sombra.") + " Nada foi enviado.", '',
           f"**Avaliação automática:** ok {av['ok']} · revisar {av['revisar']} · falha {av['FALHA']}", '',
           f"**Tempo até a 1ª resposta** (desde a 1ª mensagem): p50 {pct(.5)} s · p90 {pct(.9)} s · máx {tempos[-1] if tempos else None} s", '',
           '## Resultado do bot', '', '| resultado | conversas |', '|---|---|'] + [f'| {k} | {v} |' for k, v in res_total.most_common()]
@@ -392,7 +406,9 @@ CREATE TEMP TABLE p AS SELECT id FROM participants WHERE jid LIKE '55009%@s.what
 CREATE TEMP TABLE b AS SELECT id FROM batches WHERE group_id IN (SELECT id FROM g);
 CREATE TEMP TABLE t AS SELECT id FROM tickets WHERE group_id IN (SELECT id FROM g) OR batch_id IN (SELECT id FROM b);
 CREATE TEMP TABLE m AS SELECT id FROM messages WHERE group_id IN (SELECT id FROM g);
-DELETE FROM outbox WHERE batch_id IN (SELECT id FROM b) OR ticket_id IN (SELECT id FROM t) OR group_id IN (SELECT id FROM g);
+DELETE FROM outbox WHERE batch_id IN (SELECT id FROM b) OR ticket_id IN (SELECT id FROM t) OR group_id IN (SELECT id FROM g)
+   OR key IN (SELECT 'alert:batch:' || id FROM b)
+   OR key IN (SELECT 'alert:inspection:' || i.id FROM inspections i WHERE i.ticket_id IN (SELECT id FROM t));
 DELETE FROM inspections WHERE ticket_id IN (SELECT id FROM t) OR message_id IN (SELECT id FROM m);
 DELETE FROM ticket_events WHERE ticket_id IN (SELECT id FROM t) OR batch_id IN (SELECT id FROM b);
 DELETE FROM ticket_messages WHERE ticket_id IN (SELECT id FROM t) OR message_id IN (SELECT id FROM m);

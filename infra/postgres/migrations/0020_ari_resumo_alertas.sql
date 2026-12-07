@@ -14,6 +14,8 @@
 BEGIN;
 
 ALTER TABLE assistant_users ADD COLUMN IF NOT EXISTS notify boolean NOT NULL DEFAULT true;
+-- grupo de teste (replay com SGA, 0021): fica fora do resumo e dos alertas
+ALTER TABLE wa_groups ADD COLUMN IF NOT EXISTS sandbox boolean NOT NULL DEFAULT false;
 COMMENT ON COLUMN assistant_users.notify IS 'Recebe no privado o resumo do dia (18h) e os alertas proativos do assistente';
 
 CREATE OR REPLACE FUNCTION assistant_recipients()
@@ -38,13 +40,14 @@ RETURNS text LANGUAGE sql STABLE AS $$
                   WHERE o.company_id = t.company_id AND o.ticket_id = t.id AND o.type = 'reply' AND o.state IN ('sent', 'simulated')) AS resp_em,
            (SELECT min(m.message_timestamp) FROM ticket_messages tm JOIN messages m ON m.company_id = tm.company_id AND m.id = tm.message_id
              WHERE tm.company_id = t.company_id AND tm.ticket_id = t.id) AS pedido_em
-      FROM tickets t, lim WHERE t.company_id = ANY (p_empresas) AND t.created_at >= lim.ini AND t.created_at < lim.fim AND t.position < 99),
+      FROM tickets t, lim WHERE t.company_id = ANY (p_empresas) AND t.created_at >= lim.ini AND t.created_at < lim.fim AND t.position < 99
+        AND NOT EXISTS (SELECT 1 FROM wa_groups sg WHERE sg.company_id = t.company_id AND sg.id = t.group_id AND sg.sandbox)),
   por AS (
     SELECT c.id, c.name, count(t.id) AS pedidos,
            count(t.id) FILTER (WHERE t.human_reason IS NULL AND t.state IN ('replied', 'finished')) AS bot,
            count(t.id) FILTER (WHERE t.human_reason IS NOT NULL) AS equipe,
            count(t.id) FILTER (WHERE t.intent = 'cancellation') AS cancel,
-           (SELECT count(*) FROM tickets a WHERE a.company_id = c.id AND a.state = 'awaiting_human' AND a.created_at > now() - interval '3 days') AS aguardando,
+           (SELECT count(*) FROM tickets a WHERE a.company_id = c.id AND a.state = 'awaiting_human' AND a.created_at > now() - interval '3 days' AND NOT EXISTS (SELECT 1 FROM wa_groups sg WHERE sg.company_id = a.company_id AND sg.id = a.group_id AND sg.sandbox)) AS aguardando,
            percentile_cont(0.5) WITHIN GROUP (ORDER BY extract(epoch FROM t.resp_em - t.pedido_em))
              FILTER (WHERE t.resp_em IS NOT NULL AND t.pedido_em IS NOT NULL AND t.resp_em > t.pedido_em) AS resp_seg,
            (SELECT string_agg(x.rotulo || ' ' || x.n, ', ' ORDER BY x.n DESC) FROM (
@@ -96,6 +99,7 @@ BEGIN
                      WHERE o.company_id = t.company_id AND o.ticket_id = t.id AND o.type = 'human_card' AND o.state IN ('sent', 'simulated')
                      ORDER BY o.id LIMIT 1) k ON true
      WHERE t.state = 'awaiting_human' AND k.em < now() - interval '30 minutes' AND k.em > now() - interval '1 day'
+       AND NOT EXISTS (SELECT 1 FROM wa_groups sg WHERE sg.company_id = t.company_id AND sg.id = t.group_id AND sg.sandbox)
        AND NOT EXISTS (SELECT 1 FROM ticket_events e WHERE e.company_id = t.company_id AND e.ticket_id = t.id
                          AND e.type IN ('attendant_reply', 'forwarded') AND e.created_at > k.em)),
   e AS (SELECT enqueue_outbox(r.company_id, r.jid, 'assistant_reply',
@@ -112,7 +116,7 @@ BEGIN
   lim AS (SELECT ((now() AT TIME ZONE 'America/Sao_Paulo')::date)::timestamp AT TIME ZONE 'America/Sao_Paulo' AS ini),
   c AS (
     SELECT co.id, co.name,
-           (SELECT count(*) FROM tickets t, lim WHERE t.company_id = co.id AND t.intent = 'cancellation' AND t.created_at >= lim.ini) AS hoje,
+           (SELECT count(*) FROM tickets t, lim WHERE t.company_id = co.id AND t.intent = 'cancellation' AND t.created_at >= lim.ini AND NOT EXISTS (SELECT 1 FROM wa_groups sg WHERE sg.company_id = t.company_id AND sg.id = t.group_id AND sg.sandbox)) AS hoje,
            (SELECT count(*) / 30.0 FROM tickets t, lim WHERE t.company_id = co.id AND t.intent = 'cancellation'
                AND t.created_at >= lim.ini - interval '30 days' AND t.created_at < lim.ini) AS media
       FROM companies co WHERE co.active),
