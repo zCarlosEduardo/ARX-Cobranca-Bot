@@ -1,12 +1,16 @@
 import type { NextConfig } from "next";
+import { resolve } from "node:path";
+
+// O .env fica na raiz do monorepo. Carrega-o para o servidor do Next (CONFIG_API_TOKEN do proxy /api/config/*).
+// Variáveis já definidas no ambiente têm prioridade.
+try {
+  process.loadEnvFile(resolve(process.cwd(), "../../.env"));
+} catch {
+  /* sem .env na raiz: usa só o ambiente */
+}
 
 const nextConfig: NextConfig = {
   cacheComponents: true,
-  // A tela /configuracao chama /api/config/*; em dev isso vai para a config-api (apps/config-api).
-  async rewrites() {
-    const target = process.env.CONFIG_API_URL ?? "http://127.0.0.1:3101";
-    return [{ source: "/api/config/:path*", destination: `${target}/api/config/:path*` }];
-  },
   partialPrefetching: true,
   turbopack: {
     rules: {

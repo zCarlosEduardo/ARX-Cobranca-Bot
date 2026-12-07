@@ -50,7 +50,7 @@ export function ConfiguracaoView() {
   const [cid, setCid] = useState<number | null>(null);
   const [lastSaved, setLastSaved] = useState<Date | null>(null);
   const { data: companies, error, reload } = useLoad(() => api<Company[]>("/companies"), []);
-  const { data: health, error: healthErr, reload: reloadHealth } = useLoad(() => api<Health>("/health"), []);
+  const { data: health, error: healthErr, reload: reloadHealth } = useLoad(() => api<Health>("/status"), []);
   const { data: summary, reload: reloadSummary } = useLoad(() => (cid ? api<Summary>(`/companies/${cid}/summary`) : Promise.resolve(null)), [cid]);
 
   useEffect(() => {

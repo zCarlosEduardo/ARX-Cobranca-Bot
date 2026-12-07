@@ -1,6 +1,6 @@
-// Cliente da config-api. Em dev o Next repassa /api/config/* para a API (next.config.ts → rewrites).
-// Para embutir em outro sistema com a API em outro endereço, defina NEXT_PUBLIC_CONFIG_API.
-const BASE = process.env.NEXT_PUBLIC_CONFIG_API ?? "/api/config";
+// Cliente da config-api. O navegador fala só com o proxy do próprio Next (app/api/config/[...path]/route.ts),
+// que acrescenta o token no servidor; o token nunca chega aqui.
+const BASE = "/api/config";
 
 export class ApiError extends Error {
   field?: string;

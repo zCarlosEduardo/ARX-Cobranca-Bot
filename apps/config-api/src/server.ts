@@ -1,10 +1,11 @@
 // API da tela /configuracao. Uma rota por seção, validação com zod espelhando os CHECKs do banco
-// (migrações 0001–0014) e erros do Postgres traduzidos para mensagens em português.
+// (migrações 0001–0015) e erros do Postgres traduzidos para mensagens em português.
 import Fastify, { type FastifyReply } from "fastify";
 import pg from "pg";
 import { z } from "zod";
 import { ASSISTANT_NAME_DEFAULT, ASSISTANT_NAME_KEY, CONFIG_CATALOG, CONFIG_GROUPS, catalogByKey } from "./catalog.ts";
 import { maskToken } from "./mask.ts";
+import { bearerToken, RateLimiter, staticTokenVerifier, verify, type Verifier } from "./auth.ts";
 
 z.config(z.locales.pt()); // mensagens padrão do zod em português
 
@@ -19,8 +20,50 @@ if (!connectionString) throw new Error("Defina CONFIG_DATABASE_URL ou POSTGRES_U
 const pool = new pg.Pool({ connectionString, max: 5, application_name: "config-api" });
 pg.types.setTypeParser(20, (v) => Number(v)); // bigint -> number (ids pequenos)
 
-const app = Fastify({ logger: { level: env.LOG_LEVEL ?? "info" } });
+const app = Fastify({ logger: { level: env.LOG_LEVEL ?? "info", redact: ["req.headers.authorization"] } });
 const PREFIX = "/api/config";
+
+// ---------- acesso -----------------------------------------------------------
+// Toda rota exige `Authorization: Bearer <CONFIG_API_TOKEN>`, menos /health. Sem o token a API não sobe.
+const API_TOKEN = env.CONFIG_API_TOKEN?.trim();
+if (!API_TOKEN) throw new Error("Defina CONFIG_API_TOKEN no .env (ex.: openssl rand -hex 32). Sem ele a config-api não sobe.");
+if (API_TOKEN.length < 24) throw new Error("CONFIG_API_TOKEN curto demais: use pelo menos 24 caracteres (ex.: openssl rand -hex 32).");
+const verifiers: Verifier[] = [staticTokenVerifier(API_TOKEN)]; // JWT do hospedeiro (CONFIG_API_JWKS_URL): veja o README
+const WEB_ORIGIN = env.CONFIG_WEB_ORIGIN?.trim().replace(/\/$/, "") || null;
+const writeLimiter = new RateLimiter(Number(env.CONFIG_API_WRITE_LIMIT ?? 60), 60_000);
+const PUBLIC_PATHS = new Set([`${PREFIX}/health`]);
+
+app.addHook("onRequest", async (req, reply) => {
+  // CORS: só a origem configurada. Sem CONFIG_WEB_ORIGIN nenhum navegador chama a API direto (o proxy do Next não precisa de CORS).
+  const origin = req.headers.origin;
+  const allowed = Boolean(origin && WEB_ORIGIN && origin === WEB_ORIGIN);
+  if (allowed) {
+    reply.header("access-control-allow-origin", origin);
+    reply.header("vary", "Origin");
+  }
+  if (req.method === "OPTIONS") {
+    if (!allowed) return reply.code(403).send({ error: "Origem não permitida" });
+    reply.header("access-control-allow-methods", "GET, POST, PUT, PATCH, DELETE");
+    reply.header("access-control-allow-headers", "authorization, content-type");
+    reply.header("access-control-max-age", "600");
+    return reply.code(204).send();
+  }
+  if (origin && !allowed) return reply.code(403).send({ error: "Origem não permitida" });
+
+  const path = req.url.split("?")[0];
+  if (PUBLIC_PATHS.has(path)) return;
+  if (!(await verify(verifiers, bearerToken(req.headers.authorization)))) {
+    reply.header("www-authenticate", 'Bearer realm="config-api"');
+    return reply.code(401).send({ error: "Não autorizado" });
+  }
+  if (req.method !== "GET" && req.method !== "HEAD") {
+    const wait = writeLimiter.take(req.ip);
+    if (wait) {
+      reply.header("retry-after", String(wait));
+      return reply.code(429).send({ error: `Muitas alterações seguidas. Tente de novo em ${wait} s.` });
+    }
+  }
+});
 
 // ---------- validação -------------------------------------------------------
 const ROLES = ["support", "registration", "outsourced", "attendance", "alert", "events", "assistant"] as const;
@@ -180,7 +223,17 @@ function patchSet(body: Record<string, unknown>, allowed: string[]) {
 }
 
 // ---------- 0. saúde ---------------------------------------------------------
-app.get(`${PREFIX}/health`, wrap(async () => {
+// /health é público (monitoramento): só diz se a API alcança o banco, sem detalhes.
+app.get(`${PREFIX}/health`, async (_req, reply) => {
+  try {
+    await pool.query("SELECT 1");
+    return reply.send({ ok: true });
+  } catch {
+    return reply.code(503).send({ ok: false });
+  }
+});
+// /status exige token: banco, host e se a chave do SGA está disponível, para o cabeçalho da tela.
+app.get(`${PREFIX}/status`, wrap(async () => {
   const r = await one<{ db: string; now: string }>("SELECT current_database() AS db, now() AS now");
   const host = new URL(connectionString).hostname;
   return { ok: true, database: r.db, host, server_time: r.now, sga_key: Boolean(env.SGA_CHAVE_MESTRA) };

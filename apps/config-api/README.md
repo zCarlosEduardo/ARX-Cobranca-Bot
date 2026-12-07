@@ -16,31 +16,53 @@ npm run config-api
 npm run dev
 ```
 
-Abra `http://localhost:3000/configuracao`. O Next repassa `/api/config/*` para a API em `http://127.0.0.1:3101` (veja `apps/web/next.config.ts`).
+Abra `http://localhost:3000/configuracao`. O navegador chama `/api/config/*` no próprio Next; o proxy do lado do servidor (`apps/web/src/app/api/config/[...path]/route.ts`) repassa para a API em `http://127.0.0.1:3101` com o token.
 
-A API lê do `.env` da raiz:
+A API e o Next leem o `.env` da raiz:
 
 | Variável | Uso |
 | --- | --- |
+| `CONFIG_API_TOKEN` | **obrigatória**, 24 caracteres ou mais (`openssl rand -hex 32`). A API não sobe sem ela. O proxy do Next envia o mesmo valor. |
+| `CONFIG_WEB_ORIGIN` | única origem com CORS liberado. Opcional: o proxy do Next roda no servidor e não precisa de CORS. Pedidos de navegador vindos de outra origem recebem 403. |
+| `CONFIG_API_WRITE_LIMIT` | escritas por minuto por cliente, padrão `60`. Acima disso, 429 com `Retry-After`. |
 | `POSTGRES_USER`, `POSTGRES_PASSWORD`, `BOT_DB` | conexão com o banco do bot em `PGHOST:PGPORT` (padrão `localhost:5432`). `CONFIG_DATABASE_URL` substitui tudo. |
 | `SGA_CHAVE_MESTRA` | mesma chave dos fluxos do n8n: cifra o token do SGA (`pgp_sym_encrypt`) e decifra só para mascarar. Sem ela a seção SGA mostra a situação, mas não salva. |
 | `CONFIG_API_PORT`, `CONFIG_API_HOST` | padrão `3101` e `127.0.0.1`. |
 
-No Next: `CONFIG_API_URL` muda o destino do repasse; `NEXT_PUBLIC_CONFIG_API` faz a página chamar a API direto em outro endereço.
+No Next: `CONFIG_API_URL` muda o destino do proxy.
+
+## Acesso
+
+- Toda rota exige `Authorization: Bearer <CONFIG_API_TOKEN>`, menos `GET /api/config/health`, que só responde `{ ok }`. Sem token ou com token errado: 401.
+- O token é comparado em tempo constante (hash SHA-256 dos dois lados e `timingSafeEqual`), em `src/auth.ts`.
+- O token nunca vai ao navegador: a página fala só com o proxy do Next, que acrescenta o header no servidor.
+- O proxy não tem login próprio. **O sistema que embute a tela precisa proteger `/configuracao` e `/api/config/*`** com o login dele (por exemplo, no proxy reverso ou no middleware do Next). Quem alcança o proxy tem o mesmo poder do token.
+- Escritas (`POST`, `PUT`, `PATCH`, `DELETE`) têm limite por minuto. Atrás do proxy todos os pedidos vêm do mesmo IP, então o limite vale para a tela inteira.
+
+### Trocar o token fixo por JWT (preparado, não implementado)
+
+`src/auth.ts` aceita uma lista de verificadores (`Verifier`); hoje há só o do token fixo. Para o sistema hospedeiro passar um JWT próprio:
+
+1. Defina `CONFIG_API_JWKS_URL` com o endereço do JWKS do hospedeiro.
+2. Acrescente em `server.ts` um verificador que valide o JWT com essa chave pública, por exemplo com `jose` (`createRemoteJWKSet` + `jwtVerify`), conferindo `iss`, `aud` e validade. Ele entra na lista ao lado do token fixo, ou no lugar dele.
+3. No proxy do Next, repasse o JWT que o hospedeiro entregou (cookie ou header da sessão dele) em vez de `CONFIG_API_TOKEN`.
+
+Com isso cada pedido carrega quem é o usuário, e o limite de taxa pode passar a contar por usuário.
 
 ## Embutir em outro sistema
 
 - Tema: `?tema=claro` ou `?tema=escuro` na URL. Sem isso vale a última escolha na própria tela, ou o tema do sistema operacional.
   Trocar em tempo real a partir do sistema pai: `iframe.contentWindow.postMessage({ type: "tema", value: "escuro" }, origem)`.
 - Empresa inicial: `?empresa=3`. Seção inicial: `#empresas`, `#grupos`, `#assistente`, `#atendentes`, `#regras` ou `#sga`.
-- A API não tem autenticação: deixe-a só na rede interna, atrás do sistema que embute a tela.
+- Deixe a API só na rede interna: quem chama é o proxy do Next (veja "Acesso").
 
 ## Rotas
 
-Todas sob `/api/config`. Erros voltam como `{ error, field? }` em português; violações de CHECK/UNIQUE do banco viram mensagens legíveis.
+Todas sob `/api/config` e, menos `/health`, com o token. Erros voltam como `{ error, field? }` em português; violações de CHECK/UNIQUE do banco viram mensagens legíveis.
 
 | Seção | Rotas |
 | --- | --- |
+| Situação | `GET /health` (público, só `{ ok }`), `GET /status` (banco, host e se a chave do SGA existe) |
 | Empresas (`companies`) | `GET /companies` (com `shared_with`: outras empresas no mesmo número), `GET /instances`, `POST /companies`, `PATCH /companies/:id` |
 | Grupos e números (`wa_groups`) | `GET/POST /companies/:cid/groups`, `PATCH /companies/:cid/groups/:id` |
 | Assistente (`company_config.assistant_name`, `assistant_users`) | `GET /companies/:cid/assistant`, `PUT /companies/:cid/assistant/name`, `POST /companies/:cid/assistant/users`, `PATCH /companies/:cid/assistant/users/:id` |
