@@ -498,3 +498,26 @@ Migração `0015_numero_compartilhado.sql`. A mudança no 01 é gerada por `ajus
 - Uma segunda rodada não repetiu.
 - O 04 e o 05 publicados rodam sem erro.
 - O caminho com PDF real não foi testado no WhatsApp, porque não houve resposta real com arquivo.
+
+## 12.13 Lembrete do card humano (10 e 30 min)
+
+A equipe responde em 1–6 min na mediana; o prazo de 120 min era alto para servir de aviso. A migração 0018 cria `remind_human_cards()`, que o fluxo 07 chama a cada minuto.
+
+**Como funciona:**
+- Se o pedido do card continua `awaiting_human` e ninguém respondeu nem repassou nada, o bot manda no grupo do card, citando o card:
+  - aos **10 min**: "Lembrete: este pedido está há N min esperando alguém da equipe…";
+  - aos **30 min** (3× o tempo): "Ainda sem resposta há N min. O consultor está aguardando…".
+- O tempo é configurável por empresa em `company_config.human_card_reminder_min`, com padrão 10.
+- Só roda em horário de atendimento (`em_horario_atendimento()`: seg–sex, 8h–18h de Brasília). Um card das 17:55 é lembrado às 8:00 do dia útil seguinte. Feriados ainda não entram, porque não há tabela de feriados.
+- Cada nível é enviado uma vez só (chave `human_card_reminder:<ticket>:<nível>`).
+
+**Teste (07/12, transação desfeita, empresa 8 em sombra):**
+
+| Momento | Resultado |
+|---|---|
+| 5 min | nada |
+| 12 min | lembrete 1, depois nada |
+| 31 min | lembrete 2 |
+| Com resposta da equipe | nada |
+
+O 07 publicado roda sem erro.

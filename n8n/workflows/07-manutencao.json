@@ -573,6 +573,27 @@
           "name": "Postgres account"
         }
       }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT remind_human_cards() AS lembretes;",
+        "options": {}
+      },
+      "id": "ec4ee45a-c29a-5ff2-8b54-56c48ff5a2fe",
+      "name": "Lembrar cards sem resposta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        384,
+        -112
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
     }
   ],
   "pinData": {},
@@ -582,6 +603,11 @@
         [
           {
             "node": "Recuperar lotes e saídas travados",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Lembrar cards sem resposta",
             "type": "main",
             "index": 0
           }
