@@ -575,3 +575,25 @@ O texto é montado em SQL (`assistant_daily_text`), sem IA: sai barato e sem inv
 - O fluxo 22 está ativo. O primeiro resumo real sai hoje às 18h para +55 62 9470-5600.
 
 **Tela:** em `/configuracao` → Assistente, cada pessoa autorizada tem a chave "Receber no privado o resumo das 18h e os alertas" e a coluna "Avisos".
+
+## 12.16 Replay com SGA real (grupo sandbox, 07/12)
+
+Foram as mesmas 300 conversas (seed 42), rodando o caminho ativo completo com consulta real ao Hinova, através de um grupo sandbox (migração 0021).
+- **Segurança:** 0 envios reais ligados ao replay. Tudo saiu como `simulated`, inclusive os cards que iriam para o grupo 9.
+- **Avaliação automática:** ok 257 · revisar 26 · falha 17.
+- **1ª resposta:** p50 25 s · p90 33 s.
+
+| Resultado | Conversas |
+|---|---|
+| humano | 169 (cancelamento 83, revistoria 36) |
+| pediu dados | 61 |
+| enviou boleto | 27 (16 de 36 pedidos de boleto com identificador) |
+| respondeu | 22 |
+| pendente no fim da espera | 10 |
+| ignorou | 7 |
+| terceirizada | 2 |
+
+**Leitura:**
+- Com SGA real, boleto e situação resolvem sozinhos na maioria dos casos com identificador.
+- O grosso do "humano" continua sendo cancelamento e revistoria. O cancelamento agora vai para o setor de Retenção com a análise (12.14). A revistoria depende da decisão sobre o outro sistema (2.3).
+- Os casos "falha" e "revisar" estão em `.replay/casos.csv`, que não vai para o git.
