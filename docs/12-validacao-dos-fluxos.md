@@ -540,3 +540,38 @@ O contrato da API está em `docs/13-api-analise-de-retencao.md`, para o colega q
 - Com a API respondendo: análise formatada (recomendação, pontuação, resumo, motivos, dados do associado), com placa e CPF extraídos da mensagem e o resumo do card.
 - Com a API fora: pedido novo não recebe nada e tenta de novo; pedido com mais de 10 min recebe o aviso "o sistema de análise não respondeu".
 - O fluxo 21 rodou sem erro e os dados de teste foram apagados.
+
+## 12.15 Ari: resumo diário, alertas proativos e áudio no privado
+
+Gerado por `n8n/tools/fluxo_22_ari_avisos.py` e `n8n/tools/ajustes_assistente.py`, com a migração 0020.
+
+**Quem recebe:** usuários do assistente (`assistant_users`) ativos, com `notify = true` (padrão) e conversa 1:1 liberada (grupo direto com o papel Assistente). Quem tem escopo "todas" recebe todas as empresas ativas.
+
+**Resumo do dia** (fluxo 22, seg–sex às 18h), uma vez por dia por pessoa:
+```
+Resumo de hoje (07/12):
+*Ancore*: 3 pedido(s); 2 resolvido(s) pelo bot (67%); 0 para a equipe; 0 cancelamento(s). 1ª resposta em 48 s (mediana).
+  Assuntos: boleto 2, situação 1.
+Sem movimento: …
+Quer detalhes? É só me perguntar.
+```
+O texto é montado em SQL (`assistant_daily_text`), sem IA: sai barato e sem invenção.
+
+**Alertas proativos** (a cada 5 min, só em horário de atendimento):
+- pedido esperando a equipe há 30+ min desde o card (uma vez por pedido);
+- pico de cancelamentos: 5 ou mais no dia **e** pelo menos o dobro da média diária dos últimos 30 dias (uma vez por dia por empresa).
+
+**Áudio no privado:**
+- No 1:1 do assistente, um áudio agora aciona o Ari.
+- O 19 baixa o áudio da Evolution, transcreve (`TRANSCRIBE_MODEL`), grava a transcrição em `messages.text`/`media_analysis` e segue como se fosse texto.
+- Em grupo continua só texto com o nome "Ari".
+- Se a transcrição falhar, a pergunta vira "(áudio que não consegui entender)" e o Ari pede para repetir.
+
+**Testes (07/12):**
+- Resumo de hoje: Ancore com 3 pedidos, 2 resolvidos pelo bot, mediana de 48 s. Não duplica no mesmo dia.
+- Alertas, em transação desfeita com a empresa 8: card parado há 35 min e 6 cancelamentos geraram os dois alertas, uma vez só.
+- Gravação da transcrição: testada em transação desfeita.
+- **O caminho completo do áudio (Evolution → transcrição → resposta) ainda não foi testado no WhatsApp real.**
+- O fluxo 22 está ativo. O primeiro resumo real sai hoje às 18h para +55 62 9470-5600.
+
+**Pendente:** `notify` ainda não aparece na tela `/configuracao`. Hoje se liga e desliga no banco: `UPDATE assistant_users SET notify = false WHERE …`.

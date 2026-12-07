@@ -1,0 +1,122 @@
+{
+  "id": "q22AriAvisosGest",
+  "name": "22 - Ari avisos aos gestores",
+  "active": false,
+  "pinData": {},
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 18 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "1bd236fa-5516-52a2-b772-4242a503004f",
+      "name": "Seg a sex 18h",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "minutes",
+              "minutesInterval": 5
+            }
+          ]
+        }
+      },
+      "id": "cce29e19-1451-5398-bb88-ea01bb8675e6",
+      "name": "A cada 5 min",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        0,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT assistant_daily_summary() AS enviados;",
+        "options": {}
+      },
+      "id": "3b45ca31-e3f8-5173-ba73-b6352ea458a5",
+      "name": "Resumo do dia aos gestores",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        240,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT assistant_proactive_alerts() AS enviados;",
+        "options": {}
+      },
+      "id": "0ce0d8d1-3e8a-5685-9951-c8e8ffc6598e",
+      "name": "Alertas proativos aos gestores",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        240,
+        200
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Seg a sex 18h": {
+      "main": [
+        [
+          {
+            "node": "Resumo do dia aos gestores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "A cada 5 min": {
+      "main": [
+        [
+          {
+            "node": "Alertas proativos aos gestores",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "America/Sao_Paulo",
+    "saveManualExecutions": false,
+    "saveDataErrorExecution": "all",
+    "saveDataSuccessfulExecution": "none",
+    "errorWorkflow": "hGwryb4Wx8GIuiC0"
+  }
+}

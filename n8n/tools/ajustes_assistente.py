@@ -12,7 +12,7 @@ Uso: python -I n8n/tools/ajustes_assistente.py n8n/workflows    (idempotente)"""
 import json, os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from ajustes_cobertura import _uid, _nos, _sub, _ligar, _exec, _code, _pg, _se, CRED_OPENAI, ID_00  # noqa: E402
+from ajustes_cobertura import _uid, _nos, _sub, _ligar, _exec, _code, _pg, _se, CRED_OPENAI, CRED_EVO, ID_00  # noqa: E402
 
 ID_19 = "q19AssistenteDad"
 ID_06, NOME_06 = "b0HaeHT6xNTyOSWl", "06 - Consultar associado (SGA)"
@@ -34,7 +34,8 @@ PARA_ASSISTENTE = """WITH m AS (
   SELECT coalesce((SELECT cc.value #>> '{}' FROM company_config cc, m WHERE cc.company_id = m.company_id AND cc.key = 'assistant_name'), 'Ari') AS nome
 )
 SELECT m.id AS message_id,
-       (m.author_type IN ('member', 'attendant') AND m.type = 'text' AND m.texto <> ''
+       (m.author_type IN ('member', 'attendant')
+        AND ((m.type = 'text' AND m.texto <> '') OR (m.type = 'audio' AND g.kind = 'direct'))   -- áudio: só no privado
         AND ('assistant' = ANY (g.roles)
              OR (cardinality(assistant_scope(m.company_id, m.participant_id)) > 0
                  AND (m.texto ~* ('^\\W*@?' || n.nome || '\\M') OR m.texto ~* ('\\m' || n.nome || '\\W*$'))))) AS assistente
@@ -55,6 +56,7 @@ def ajustar_01(d):
         js = _sub(js, "// Webhook da Evolution", "// Webhook da Evolution (grupos e conversas 1:1 liberadas)", "01 cabeçalho")
         n["parameters"]["jsCode"] = js
     if "É para o assistente?" in nos:
+        nos["É para o assistente?"]["parameters"]["query"] = PARA_ASSISTENTE   # sempre a versão atual (áudio no privado)
         return
     d["nodes"] += [
         _pg("É para o assistente?", PARA_ASSISTENTE, "={{ [$json.message_id] }}", [1100, -40]),
@@ -274,13 +276,62 @@ def _consulta_06(pos):
     return n
 
 
+# ---------------------------------------------------------------- 19: pergunta por áudio (só no privado)
+MIDIA_19 = """SELECT m.id AS message_id, m.wa_message_id, (m.type = 'audio' AND m.text IS NULL) AS transcrever, c.instance AS instancia,
+       COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = m.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url
+FROM messages m JOIN companies c ON c.id = m.company_id WHERE m.id = $1::bigint;"""
+
+PREPARAR_AUDIO_19 = """// Áudio da pergunta -> arquivo para a transcrição (mesmo caminho do fluxo 18).
+const b = $json.body || {};
+const b64 = b.base64 || b.data?.base64 || null;
+const mime = String(b.mimetype || b.data?.mimetype || 'audio/ogg').split(';')[0];
+if (!b64) return { json: { erro: 'download_' + ($json.statusCode || 'sem_resposta') } };
+return { json: { mime }, binary: { audio: { data: b64, mimeType: mime, fileName: 'audio.' + (/mpeg|mp3/.test(mime) ? 'mp3' : 'ogg') } } };"""
+
+GUARDAR_AUDIO_19 = """UPDATE messages SET text = COALESCE(NULLIF($2::text, ''), '(áudio que não consegui entender)'),
+       media_analysis = jsonb_build_object('kind', 'audio', 'transcricao', NULLIF($2::text, ''), 'origem', 'assistente')
+WHERE id = $1::bigint RETURNING id AS message_id;"""
+
+
+def _nos_audio_19():
+    baixar = {"parameters": {"method": "POST", "url": "={{ $json.evo_url }}/chat/getBase64FromMediaMessage/{{ $json.instancia }}",
+                             "authentication": "genericCredentialType", "genericAuthType": "httpHeaderAuth", "sendBody": True,
+                             "specifyBody": "json",
+                             "jsonBody": "={{ JSON.stringify({ message: { key: { id: $json.wa_message_id } }, convertToMp4: false }) }}",
+                             "options": {"response": {"response": {"fullResponse": True, "neverError": True, "responseFormat": "json"}},
+                                         "timeout": 60000}},
+              "id": _uid("19/baixar-audio"), "name": "Baixar áudio da pergunta", "type": "n8n-nodes-base.httpRequest",
+              "typeVersion": 4.2, "position": [-220, 320], "credentials": CRED_EVO, "onError": "continueRegularOutput"}
+    transc = {"parameters": {"method": "POST", "url": "https://api.openai.com/v1/audio/transcriptions",
+                             "authentication": "genericCredentialType", "genericAuthType": "httpBearerAuth", "sendBody": True,
+                             "contentType": "multipart-form-data",
+                             "bodyParameters": {"parameters": [
+                                 {"parameterType": "formBinaryData", "name": "file", "inputDataFieldName": "audio"},
+                                 {"name": "model", "value": "={{ $env.TRANSCRIBE_MODEL || 'gpt-4o-transcribe' }}"},
+                                 {"name": "language", "value": "pt"}]},
+                             "options": {"timeout": 60000}},
+              "id": _uid("19/transcrever"), "name": "Transcrever pergunta", "type": "n8n-nodes-base.httpRequest", "typeVersion": 4.2,
+              "position": [220, 320], "credentials": CRED_OPENAI, "retryOnFail": True, "maxTries": 2, "waitBetweenTries": 3000,
+              "onError": "continueRegularOutput"}
+    return [
+        _pg("Mídia da pergunta", MIDIA_19, "={{ [$json.message_id] }}", [-660, 0]),
+        _se("É áudio?", "={{ $json.transcrever === true }}", [-440, 0]),
+        baixar,
+        _code("Preparar áudio", PREPARAR_AUDIO_19, [0, 320]),
+        transc,
+        _pg("Guardar transcrição", GUARDAR_AUDIO_19,
+            "={{ [$('Mídia da pergunta').first().json.message_id, String($json.text || '').trim()] }}", [440, 320]),
+    ]
+
+
 def fluxo_19():
     gat = {"parameters": {"workflowInputs": {"values": [{"name": "message_id", "type": "number"}]}}, "id": _uid("19/entrada"),
-           "name": "Entrada", "type": "n8n-nodes-base.executeWorkflowTrigger", "typeVersion": 1.1, "position": [0, 0]}
+           "name": "Entrada", "type": "n8n-nodes-base.executeWorkflowTrigger", "typeVersion": 1.1, "position": [-880, 0]}
     q = "={{ [$json.sql, '{' + $json.escopo.join(',') + '}'] }}"
     nos = [
         gat,
-        _pg("Contexto da pergunta", CONTEXTO_19, "={{ [$json.message_id] }}", [220, 0]),
+        *_nos_audio_19(),
+        _pg("Contexto da pergunta", CONTEXTO_19, "={{ [$('Entrada').first().json.message_id] }}", [220, 0]),
         _code("Preparar pergunta", PREPARAR_19.replace("${ESQUEMA_JS}", ESQUEMA.replace("`", "'").replace("\\", "\\\\")), [440, 0]),
         _se("Autorizado?", "={{ $json.autorizado === true }}", [660, 0]),
         _http_ia("Planejar consulta (IA)", [880, -100]),
@@ -303,7 +354,11 @@ def fluxo_19():
     d = {"id": ID_19, "name": NOME_19, "active": False, "pinData": {}, "nodes": nos, "connections": {},
          "settings": {"executionOrder": "v1", "timezone": "America/Sao_Paulo", "saveManualExecutions": False,
                       "saveDataErrorExecution": "all", "saveDataSuccessfulExecution": "all", "errorWorkflow": ID_00}}
-    for a, b, s in [("Entrada", "Contexto da pergunta", 0), ("Contexto da pergunta", "Preparar pergunta", 0),
+    for a, b, s in [("Entrada", "Mídia da pergunta", 0), ("Mídia da pergunta", "É áudio?", 0),
+                    ("É áudio?", "Baixar áudio da pergunta", 0), ("É áudio?", "Contexto da pergunta", 1),
+                    ("Baixar áudio da pergunta", "Preparar áudio", 0), ("Preparar áudio", "Transcrever pergunta", 0),
+                    ("Transcrever pergunta", "Guardar transcrição", 0), ("Guardar transcrição", "Contexto da pergunta", 0),
+                    ("Contexto da pergunta", "Preparar pergunta", 0),
                     ("Preparar pergunta", "Autorizado?", 0), ("Autorizado?", "Planejar consulta (IA)", 0), ("Autorizado?", "Extrair resposta", 1),
                     ("Planejar consulta (IA)", "Ler plano", 0), ("Ler plano", "Qual caminho?", 0),
                     ("Qual caminho?", "Consultar banco (somente leitura)", 0), ("Qual caminho?", "Consultar Hinova (fluxo 06)", 1),

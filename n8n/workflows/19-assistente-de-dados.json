@@ -20,16 +20,193 @@
       "type": "n8n-nodes-base.executeWorkflowTrigger",
       "typeVersion": 1.1,
       "position": [
-        0,
+        -880,
         0
       ]
     },
     {
       "parameters": {
         "operation": "executeQuery",
-        "query": "SELECT m.id AS message_id, m.company_id, m.group_id, m.wa_message_id, btrim(coalesce(m.text, '')) AS pergunta,\n       g.group_jid AS destino, g.mode AS modo, g.kind AS tipo_chat, g.name AS grupo, coalesce(pa.display_name, '') AS quem,\n       coalesce((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = m.company_id AND cc.key = 'assistant_name'), 'Ari') AS nome,\n       assistant_scope(m.company_id, m.participant_id) AS escopo,\n       (SELECT coalesce(json_agg(json_build_object('company_id', c.id, 'empresa', c.name) ORDER BY c.id), '[]')\n          FROM companies c WHERE c.id = ANY (assistant_scope(m.company_id, m.participant_id))) AS empresas,\n       (SELECT c.name FROM companies c WHERE c.id = m.company_id) AS empresa_atual,\n       (SELECT coalesce(json_agg(h ORDER BY h.em), '[]') FROM (\n          SELECT left(q.text, 300) AS pergunta, left(o.text, 600) AS resposta, o.created_at AS em\n            FROM outbox o JOIN messages q ON q.company_id = o.company_id AND o.key = 'assist:' || q.id\n           WHERE o.company_id = m.company_id AND o.type = 'assistant_reply' AND q.participant_id = m.participant_id\n             AND q.id <> m.id AND o.created_at > now() - interval '30 minutes'\n           ORDER BY o.created_at DESC LIMIT 4) h) AS historico,\n       to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD HH24:MI') AS agora\nFROM messages m\nJOIN wa_groups g ON g.company_id = m.company_id AND g.id = m.group_id\nLEFT JOIN participants pa ON pa.company_id = m.company_id AND pa.id = m.participant_id\nWHERE m.id = $1::bigint;",
+        "query": "SELECT m.id AS message_id, m.wa_message_id, (m.type = 'audio' AND m.text IS NULL) AS transcrever, c.instance AS instancia,\n       COALESCE((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = m.company_id AND cc.key = 'evolution_url'), 'http://evolution:8080') AS evo_url\nFROM messages m JOIN companies c ON c.id = m.company_id WHERE m.id = $1::bigint;",
         "options": {
           "queryReplacement": "={{ [$json.message_id] }}"
+        }
+      },
+      "id": "c3c385c9-4bdc-507d-af04-1d7caf5e8a3f",
+      "name": "Mídia da pergunta",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        -660,
+        0
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "loose",
+            "version": 2
+          },
+          "conditions": [
+            {
+              "id": "e165bba9-0cc5-5370-8461-7315652596be",
+              "leftValue": "={{ $json.transcrever === true }}",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "20b14f89-9670-568c-874a-5e86ab4437f5",
+      "name": "É áudio?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -440,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $json.evo_url }}/chat/getBase64FromMediaMessage/{{ $json.instancia }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpHeaderAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ message: { key: { id: $json.wa_message_id } }, convertToMp4: false }) }}",
+        "options": {
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true,
+              "responseFormat": "json"
+            }
+          },
+          "timeout": 60000
+        }
+      },
+      "id": "aea44241-3baa-5349-8950-fba1ebff9053",
+      "name": "Baixar áudio da pergunta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -220,
+        320
+      ],
+      "credentials": {
+        "httpHeaderAuth": {
+          "id": "mrUahWM22GqqzF3F",
+          "name": "Evolution apikey"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Áudio da pergunta -> arquivo para a transcrição (mesmo caminho do fluxo 18).\nconst b = $json.body || {};\nconst b64 = b.base64 || b.data?.base64 || null;\nconst mime = String(b.mimetype || b.data?.mimetype || 'audio/ogg').split(';')[0];\nif (!b64) return { json: { erro: 'download_' + ($json.statusCode || 'sem_resposta') } };\nreturn { json: { mime }, binary: { audio: { data: b64, mimeType: mime, fileName: 'audio.' + (/mpeg|mp3/.test(mime) ? 'mp3' : 'ogg') } } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "aa044269-5b97-5e9d-94fc-eeb469a1b7ef",
+      "name": "Preparar áudio",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        0,
+        320
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "https://api.openai.com/v1/audio/transcriptions",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "contentType": "multipart-form-data",
+        "bodyParameters": {
+          "parameters": [
+            {
+              "parameterType": "formBinaryData",
+              "name": "file",
+              "inputDataFieldName": "audio"
+            },
+            {
+              "name": "model",
+              "value": "={{ $env.TRANSCRIBE_MODEL || 'gpt-4o-transcribe' }}"
+            },
+            {
+              "name": "language",
+              "value": "pt"
+            }
+          ]
+        },
+        "options": {
+          "timeout": 60000
+        }
+      },
+      "id": "fdd506c0-ea98-5532-8455-e0c3418bbaf9",
+      "name": "Transcrever pergunta",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        220,
+        320
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "4WeEKAxENGqEtUmv",
+          "name": "API GPT Jorge"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 2,
+      "waitBetweenTries": 3000,
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "UPDATE messages SET text = COALESCE(NULLIF($2::text, ''), '(áudio que não consegui entender)'),\n       media_analysis = jsonb_build_object('kind', 'audio', 'transcricao', NULLIF($2::text, ''), 'origem', 'assistente')\nWHERE id = $1::bigint RETURNING id AS message_id;",
+        "options": {
+          "queryReplacement": "={{ [$('Mídia da pergunta').first().json.message_id, String($json.text || '').trim()] }}"
+        }
+      },
+      "id": "a56b73eb-52cc-53ef-b401-cf9ece5c1276",
+      "name": "Guardar transcrição",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2.8,
+      "position": [
+        440,
+        320
+      ],
+      "credentials": {
+        "postgres": {
+          "id": "63ndrBWF2TyrXS6B",
+          "name": "Postgres account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT m.id AS message_id, m.company_id, m.group_id, m.wa_message_id, btrim(coalesce(m.text, '')) AS pergunta,\n       g.group_jid AS destino, g.mode AS modo, g.kind AS tipo_chat, g.name AS grupo, coalesce(pa.display_name, '') AS quem,\n       coalesce((SELECT cc.value #>> '{}' FROM company_config cc WHERE cc.company_id = m.company_id AND cc.key = 'assistant_name'), 'Ari') AS nome,\n       assistant_scope(m.company_id, m.participant_id) AS escopo,\n       (SELECT coalesce(json_agg(json_build_object('company_id', c.id, 'empresa', c.name) ORDER BY c.id), '[]')\n          FROM companies c WHERE c.id = ANY (assistant_scope(m.company_id, m.participant_id))) AS empresas,\n       (SELECT c.name FROM companies c WHERE c.id = m.company_id) AS empresa_atual,\n       (SELECT coalesce(json_agg(h ORDER BY h.em), '[]') FROM (\n          SELECT left(q.text, 300) AS pergunta, left(o.text, 600) AS resposta, o.created_at AS em\n            FROM outbox o JOIN messages q ON q.company_id = o.company_id AND o.key = 'assist:' || q.id\n           WHERE o.company_id = m.company_id AND o.type = 'assistant_reply' AND q.participant_id = m.participant_id\n             AND q.id <> m.id AND o.created_at > now() - interval '30 minutes'\n           ORDER BY o.created_at DESC LIMIT 4) h) AS historico,\n       to_char(now() AT TIME ZONE 'America/Sao_Paulo', 'YYYY-MM-DD HH24:MI') AS agora\nFROM messages m\nJOIN wa_groups g ON g.company_id = m.company_id AND g.id = m.group_id\nLEFT JOIN participants pa ON pa.company_id = m.company_id AND pa.id = m.participant_id\nWHERE m.id = $1::bigint;",
+        "options": {
+          "queryReplacement": "={{ [$('Entrada').first().json.message_id] }}"
         }
       },
       "id": "df7ef812-53d8-56c8-9d70-97583428d712",
@@ -579,6 +756,79 @@
   ],
   "connections": {
     "Entrada": {
+      "main": [
+        [
+          {
+            "node": "Mídia da pergunta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Mídia da pergunta": {
+      "main": [
+        [
+          {
+            "node": "É áudio?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "É áudio?": {
+      "main": [
+        [
+          {
+            "node": "Baixar áudio da pergunta",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Contexto da pergunta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Baixar áudio da pergunta": {
+      "main": [
+        [
+          {
+            "node": "Preparar áudio",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Preparar áudio": {
+      "main": [
+        [
+          {
+            "node": "Transcrever pergunta",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transcrever pergunta": {
+      "main": [
+        [
+          {
+            "node": "Guardar transcrição",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Guardar transcrição": {
       "main": [
         [
           {
